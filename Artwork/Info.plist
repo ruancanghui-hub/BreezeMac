@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>BreezeMac</string>
+<key>CFBundleIdentifier</key><string>app.breezemac.cleaner</string>
+<key>CFBundleName</key><string>BreezeMac</string>
+<key>CFBundleDisplayName</key><string>BreezeMac</string>
+<key>CFBundleIconFile</key><string>BreezeMac.icns</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>经你同意，读取 Safari 或 Chrome 的标签并整理重复网页，或在本机汇总 Apple 邮件的发件人、大小并定位邮件。</string>
+<key>NSDownloadsFolderUsageDescription</key><string>查找下载目录的重复文件和占用空间较大的项目。</string>
+<key>NSDesktopFolderUsageDescription</key><string>仅在你指定的扫描范围内整理桌面文件。</string>
+<key>NSDocumentsFolderUsageDescription</key><string>检查选定目录的文件和占用，移动操作需要你确认。</string>
+<key>NSRemovableVolumesUsageDescription</key><string>查看你所选磁盘的文件分布并检查重复项。</string>
+</dict></plist>
