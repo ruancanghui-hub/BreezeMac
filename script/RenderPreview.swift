@@ -36,6 +36,21 @@ import BreezeCore
                 store.page = page
                 try await capture(page.id)
             }
+            // Exercise the read-only route and cancellation, never quit a real app.
+            store.diagnose()
+            try await capture("measuring")
+            store.speed.cancel()
+            for _ in 0..<100 where store.speed.busy { try await Task.sleep(for: .milliseconds(20)) }
+            precondition(!store.speed.busy && store.speed.current == nil)
+            store.diagnose()
+            for _ in 0..<110 where store.speed.busy { try await Task.sleep(for: .milliseconds(100)) }
+            precondition(!store.speed.busy && store.speed.current != nil)
+            precondition(store.speed.session.reopenable.isEmpty && store.speed.session.messages.isEmpty)
+            try await capture("speed")
+            store.performanceSection = .apps
+            try await capture("usage")
+            store.performanceSection = .startup
+            try await capture("startup")
             // Synthesize private test data only in this run's temporary directory.
             let box = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let cache = box.appendingPathComponent("Library/Caches/org.example.sample")
@@ -77,6 +92,8 @@ import BreezeCore
             window.appearance = NSAppearance(named: .darkAqua)
             window.setContentSize(.init(width: 1000, height: 692))
             try await capture("dark")
+            store.page = .performance
+            try await capture("speed-dark")
             print("UI smoke passed")
         } catch { print("UI smoke failed", error); exit(5) }
         exit(0)

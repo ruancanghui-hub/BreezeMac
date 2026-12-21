@@ -3,14 +3,13 @@ import BreezeCore
 import ServiceManagement
 import SwiftUI
 
+enum PerformanceSection: String, CaseIterable {
+    case speed = "智能提速", apps = "应用占用", startup = "登录与后台", tools = "系统维护"
+}
+
 struct PerformanceView: View {
+    @ObservedObject var store: AppStore
     @ObservedObject var monitor: SystemMonitor
-    private enum Section: String, CaseIterable { case apps = "应用占用", startup = "登录与后台", tools = "系统维护" }
-    @State private var section: Section
-    init(monitor: SystemMonitor, maintenance: Bool = false) {
-        self.monitor = monitor
-        self._section = State(initialValue: maintenance ? .tools : .apps)
-    }
     @State private var failure = false
 
     var body: some View {
@@ -18,13 +17,15 @@ struct PerformanceView: View {
             VStack(alignment: .leading, spacing: 18) {
                 PerformanceSummary(monitor: monitor)
                 HStack {
-                    Picker("视图", selection: $section) {
-                        ForEach(Section.allCases, id: \.self) { section in
+                    Picker("视图", selection: $store.performanceSection) {
+                        ForEach(PerformanceSection.allCases, id: \.self) { section in
                             Text(section.rawValue).tag(section)
                         }
-                    }.pickerStyle(.segmented).frame(width: 320).labelsHidden()
+                    }.pickerStyle(.segmented).frame(width: 395).labelsHidden()
                     Spacer()
-                    switch section {
+                    switch store.performanceSection {
+                    case .speed:
+                        Button("浏览器标签整理", systemImage: "square.on.square") { store.browserSheet = true }
                     case .apps:
                         Button("打开活动监视器", systemImage: "arrow.up.right.square") {
                             openUtility("com.apple.ActivityMonitor")
@@ -42,8 +43,9 @@ struct PerformanceView: View {
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Color.breeze)
-                switch section {
-                case .apps: AppUsagePanel()
+                switch store.performanceSection {
+                case .speed: SpeedPanel(speed: store.speed, session: store.speed.session, store: store)
+                case .apps: AppUsagePanel(speed: store.speed)
                 case .startup: StartupPanel()
                 case .tools: MaintenancePanel()
                 }
@@ -204,6 +206,7 @@ private struct MetricTile: View {
 }
 
 private struct AppUsagePanel: View {
+    @ObservedObject var speed: SpeedController
     private enum Sort: String, CaseIterable { case memory = "内存", cpu = "CPU", name = "应用名称" }
     @State private var running: [AppUsage] = []
     @State private var query = ""
@@ -271,7 +274,8 @@ private struct AppUsagePanel: View {
             set: { if !$0 { pending = nil } }), presenting: pending) { app in
             Button("取消", role: .cancel) {}
             Button("请求退出", role: .destructive) {
-                message = app.requestQuit() ? "已向「\(app.name)」发送退出请求，如有文稿请按提示保存。" : "无法请求退出，应用状态可能已改变。"
+                speed.relieveSingle(app)
+                message = "请按应用提示保存。操作结果和重新打开入口见「智能提速」。"
             }
         } message: { _ in Text("请先保存工作。应用可以拒绝退出，此操作不会强制结束进程。") }
     }
@@ -288,11 +292,11 @@ private struct AppUsagePanel: View {
             Text(item.cpu.map { String(format: "%.1f%%", $0) } ?? "—").frame(width: 74, alignment: .trailing)
                 .foregroundStyle((item.cpu ?? 0) > 90 ? Color.coral : Color.ink)
             Text(item.bytes.map(memorySize) ?? "—").frame(width: 98, alignment: .trailing)
-            if item.canQuit {
-                Button("退出") { pending = item }
-                    .buttonStyle(SoftButtonStyle()).frame(width: 66)
+            if let reason = speed.reason(item) {
+                Text(reason).font(.system(size: 12)).foregroundStyle(Color.subtle).frame(width: 66)
             } else {
-                Text("仅查看").font(.system(size: 12)).foregroundStyle(Color.subtle).frame(width: 66)
+                Button("退出") { pending = item }
+                    .buttonStyle(SoftButtonStyle()).frame(width: 66).disabled(speed.busy)
             }
         }
         .font(.system(size: 13)).foregroundStyle(Color.ink)

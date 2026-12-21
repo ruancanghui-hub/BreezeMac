@@ -61,13 +61,13 @@ struct UsageSnapshot: Sendable {
     static func collect(_ pids: [pid_t]) -> UsageSnapshot {
         var result = UsageSnapshot(time: mach_absolute_time())
         var visited = Set(pids)
-        var children = [pid_t](repeating: 0, count: 512)
         for root in pids {
             var stack = [root]
             while let pid = stack.popLast(), !Task.isCancelled, result.measurements.count < 4096 {
                 guard let info = Stats.read(pid) else { continue }
                 result.measurements[pid] = info
                 result.family[root, default: []].append(pid)
+                var children = [pid_t](repeating: 0, count: 512)
                 let count = children.withUnsafeMutableBytes {
                     proc_listchildpids(pid, $0.baseAddress, Int32($0.count))
                 }

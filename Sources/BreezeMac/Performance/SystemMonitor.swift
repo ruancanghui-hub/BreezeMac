@@ -4,7 +4,7 @@ import Combine
 import Darwin
 import Foundation
 
-/// System counters only. Per-app sampling is active solely while its list is visible.
+/// System counters only. App sampling runs on demand or while its live list is visible.
 @MainActor
 final class SystemMonitor: ObservableObject {
     @Published private(set) var sample: SystemSample
@@ -13,6 +13,7 @@ final class SystemMonitor: ObservableObject {
     private(set) var diskHistory: [Double] = []
     private var updates: Task<Void, Never>?
     private var lastCPU: SystemSample.Counters?
+    private(set) var history = LoadHistory()
     private(set) var cpuReady = false
     private(set) var cpu: Double = 0
     private var pressureEvents: DispatchSourceMemoryPressure?
@@ -47,15 +48,25 @@ final class SystemMonitor: ObservableObject {
     var diskPercent: Double { diskTotal > 0 ? Double(diskTotal - diskFree) / Double(diskTotal) * 100 : 0 }
     var pressure: MemoryPressure? { sample.pressure ?? eventPressure }
 
+    var alertSymbol: String? {
+        switch history.active {
+        case .heat: "thermometer.high"
+        case .pressure, .swap: "memorychip.fill"
+        case .cpu: "cpu.fill"
+        case nil: nil
+        }
+    }
+
     var advice: String {
         if sample.heat == .critical || sample.heat == .serious { return "设备温度较高，建议暂停高负载任务" }
         if pressure == .critical || pressure == .warning { return "内存压力偏高，建议退出闲置应用" }
         if diskTotal > 0 && diskFree < min(diskTotal / 10, 20_000_000_000) { return "磁盘空间吃紧，建议检查大文件" }
-        if cpuHistory.count >= 3 && cpuHistory.suffix(3).allSatisfy({ $0 > 80 }) {
+        if history.active == .swap { return "内存交换活跃，可检查闲置应用和网页" }
+        if history.active == .cpu {
             return "CPU 持续繁忙，查看高占用应用"
         }
         if !memoryReady || !cpuReady { return "正在采集系统负载" }
-        if pressure == nil && memoryPercent > 90 { return "内存占用较高，可检查闲置应用" }
+        if pressure == nil && memoryPercent > 90 { return "内存占用较高，可检测近期交换活动" }
         if cpu > 80 { return "CPU 正在忙碌，留意后续变化" }
         return "当前负载平稳，无需手动优化"
     }
@@ -101,6 +112,8 @@ final class SystemMonitor: ObservableObject {
         lastCPU = next.counters
         cpuReady = measurement != nil
         cpu = measurement ?? 0
+        history.record(at: Date(), cpu: measurement, pressure: next.pressure ?? eventPressure,
+                       hot: next.heat == .serious || next.heat == .critical, swap: next.swapCounters)
         sample = next
         if cpuReady { append(cpu, to: &cpuHistory) }
         if memoryReady { append(memoryPercent, to: &memoryHistory) }
@@ -113,9 +126,7 @@ final class SystemMonitor: ObservableObject {
     }
 }
 
-enum MemoryPressure: String, Sendable {
-    case normal = "正常", warning = "偏高", critical = "很高"
-}
+typealias MemoryPressure = SpeedDiagnosis.Pressure
 
 struct SystemSample: Sendable {
     struct Counters: Sendable {
@@ -150,6 +161,7 @@ struct SystemSample: Sendable {
     let compressed: Int64
     let pressure: MemoryPressure?
     let swap: Int64?
+    let swapCounters: SpeedDiagnosis.Traffic?
     let disk: Disk
     let heat: ProcessInfo.ThermalState
 
@@ -193,7 +205,10 @@ struct SystemSample: Sendable {
         let hasSwap = sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0
         return SystemSample(counters: counters, hasVM: result == KERN_SUCCESS, used: used, physical: physical,
                             compressed: Int64(vm.compressor_page_count) * pageSize, pressure: pressure,
-                            swap: hasSwap ? Int64(swap.xsu_used) : nil, disk: cached ?? Disk.read(),
+                            swap: hasSwap ? Int64(swap.xsu_used) : nil,
+                            swapCounters: result == KERN_SUCCESS ? .init(
+                                incoming: vm.swapins * UInt64(pageSize), outgoing: vm.swapouts * UInt64(pageSize)) : nil,
+                            disk: cached ?? Disk.read(),
                             heat: ProcessInfo.processInfo.thermalState)
     }
 }

@@ -4,17 +4,23 @@
 
 BreezeMac 是一款中文原生 macOS 清理与性能诊断工具。它能帮你定位磁盘占用、检查高负载应用、找出重复文件，并在移动文件前列出完整的复核清单。
 
-**1.0.0 · macOS 14 及以上 · SwiftUI / SwiftPM**
+**1.1.0 · macOS 14 及以上 · SwiftUI / SwiftPM**
 
 [使用指南](docs/USER_GUIDE.md) · [构建、测试与排障](docs/DEVELOPMENT.md) · [反馈问题](https://github.com/ruancanghui-hub/BreezeMac/issues)
 
 <br clear="right">
 
+## 电脑正在卡顿？
+
+点击首页「智能提速」，或在 BreezeMac 内按 **⇧⌘B**。约 6 秒后可查看整机 CPU 均值、最近的内存交换活动、温度提示及高占用应用。即使卡顿已经过去，还可以展开「近 10 分钟」回看运行期间的高负载记录。
+
+只勾选确认闲置的应用，保存工作后点「退出并复测」。可比较两次采样，也可以重新打开已确认退出的应用。若想保留 Chrome，使用「浏览器标签整理 → 暂存标签」，退出 BreezeMac 前记得重开需要的网页。
+
 ## 快速开始
 
 请在 Mac 上安装完整 Xcode，首次打开并完成组件安装。项目没有第三方 Swift 包依赖。当前已验证的构建环境为 Apple 芯片、Xcode 26.6 和 Swift 6.3.3。
 
-在「终端」中运行以下命令。
+使用 1.1.0 源码包时，解压后在包含 Package.swift 的目录运行 `./script/build_and_run.sh`。如需获取 GitHub 默认分支的版本，可在「终端」中运行以下命令。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -31,7 +37,8 @@ cd BreezeMac
 
 | 你遇到的问题 | 打开哪个页面 | 第一步 |
 | --- | --- | --- |
-| Mac 很卡 | 性能优化 | 记录当前值，按 CPU 或内存排序，观察持续高占用的应用 |
+| Mac 很卡 | 智能提速 | 检测负载，保护工作应用，退出闲置程序后复测 |
+| 打开大量网页 | 工具箱 → 浏览器标签整理 | 检查重复页，或按需暂存 Chrome 普通窗口的后台网页 |
 | 磁盘空间不足 | 空间透视 | 选择一个目录，沿占用最大的子文件夹逐层查看 |
 | Xcode 缓存过多 | 智能体检 → 开发缓存 | 筛选 30 天未更新的构建缓存，先核对项目名 |
 | 下载目录很乱 | 文件整理 → 重复文件 | 预览各组副本，确认锁定的原件位置 |
@@ -54,7 +61,8 @@ cd BreezeMac
 在完成构建的项目目录中运行只读命令。
 
 ```bash
+./dist/BreezeMac.app/Contents/MacOS/BreezeMac --diagnose
 ./dist/BreezeMac.app/Contents/MacOS/BreezeMac --audit
 ```
 
-它只输出快速清理的分类、数量、估算占用及扫描提示，不列出个人文件名，也不会执行删除、卸载或系统维护。更多操作请看[使用指南](docs/USER_GUIDE.md)，参与开发请看[开发文档](docs/DEVELOPMENT.md)。
+第一条命令只检测整机负载，不读取应用列表。第二条只输出快速清理的分类、数量、估算占用及扫描提示，不列出个人文件名。两者均不会执行退出、删除、卸载或系统维护。更多操作请看[使用指南](docs/USER_GUIDE.md)，参与开发请看[开发文档](docs/DEVELOPMENT.md)。

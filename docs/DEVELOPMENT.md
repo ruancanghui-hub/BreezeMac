@@ -17,6 +17,8 @@ swift --version
 
 ## 从干净目录构建
 
+使用随附的 1.1.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
+
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
 cd BreezeMac
@@ -34,6 +36,7 @@ open dist/BreezeMac.app
 | `./script/build_and_run.sh --debug` | 生成并打开 `.build/BreezeMac-Debug.app` |
 | `./script/build_and_run.sh --verify` | 打开发布版后检查进程，需可用的桌面会话 |
 | `./script/preview.sh` | 将独立渲染的界面保存到 `.build/preview/` |
+| `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --diagnose` | 只读采样三段整机负载，不访问应用列表或发送 Apple 事件 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --audit` | 在终端执行只读快速扫描并输出汇总 |
 
 开发时可在 Xcode 打开 [Package.swift](../Package.swift)。需要验证应用图标、配图、权限说明和 Apple 事件时，请用打包脚本生成的应用包。
@@ -52,10 +55,20 @@ swift test --disable-sandbox
 | [CleanupTests](../Tests/BreezeCoreTests/CleanupTests.swift) | 缓存与日志建议、排除项、开发目录保护、30 天筛选、取消 |
 | [ClutterTests](../Tests/BreezeCoreTests/ClutterTests.swift) | 重复内容、链接、图片特征、云端只读、占用归类和中途变化 |
 | [TrashTests](../Tests/BreezeCoreTests/TrashTests.swift) | 临时模拟废纸篓、保留原件、身份替换、恢复冲突、运行中应用和浏览器记录保护 |
+| [SpeedDiagnosisTests](../Tests/BreezeCoreTests/SpeedDiagnosisTests.swift) | 峰值与持续繁忙、压力读数、换页缺失和溢出 |
+| [LoadHistoryTests](../Tests/BreezeCoreTests/LoadHistoryTests.swift) | 异常时段归并、过期清理、时钟跳变与计数重置 |
+| [TabPlanTests](../Tests/BreezeCoreTests/TabPlanTests.swift) | 暂存资格、原件保留、标签切换和重排 |
 
-1.0.0 的 28 项测试在隔离目录内通过。独立界面检查覆盖九个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
+1.1.0 的 42 项测试在本地通过。独立界面检查覆盖九个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
 
 完整的桌面验收还需要在正常登录的 Mac 上检查启动及权限交互。可以先在个人目录创建测试文件夹，放入两个内容相同的临时文件，通过「文件整理 → 重复文件」检查原件锁定。只对自己新建的副本测试放回流程，避免用工作资料做删除测试。浏览器、邮件授权、商店更新及管理员维护需要分别验证。
+
+## 性能功能的验证范围
+
+- SpeedProbe 记录四个时间点。整机 CPU 采用三段平均，内存为最后一次读取，交换总量只累计相邻计数的增量。三段中至少两段整机 CPU ≥ 80% 才提示繁忙。交换总量达到 64 MiB 且至少两段各达到 8 MiB 才提示频繁交换。这些是本项目的提示规则。
+- LoadHistory 复用约 3 秒一次的系统采样。连续三次 CPU 超过 80%，或连续两段换页各至少 8 MiB 且合计达到 64 MiB，或观察到系统压力、热状态异常时，记录主要信号。不持续扫描应用列表，不写磁盘。
+- 预览脚本会运行只读检测、取消并再次采样，不会主动退出应用、访问浏览器或改动系统配置。隔离运行时可能无法枚举桌面应用、取得压力值或接收焦点通知。
+- 在正常桌面会话做交互验证时，使用无工作文稿的测试应用，先核对最近使用保护，再等待 15 秒检查选择、退出、实际退出状态和重开。Chrome 测试用独立的普通窗口和无敏感信息的网页。分别验证当前页保护、暂存、重开、关闭原窗口和拒绝自动化权限。
 
 ## 工程导航
 

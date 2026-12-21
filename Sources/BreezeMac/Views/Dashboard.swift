@@ -108,15 +108,23 @@ struct Dashboard: View {
                                 else { store.review(suggested) }
                             }.buttonStyle(AccentButtonStyle()).disabled(store.busy)
                             Button("重新体检") { store.start(.smart) }.buttonStyle(.plain).foregroundStyle(Color.breeze).disabled(store.busy)
+                            Button("智能提速") { store.diagnose() }.buttonStyle(.plain).foregroundStyle(Color.breeze)
                         }.padding(.top, 18)
                     } else {
                         Text(downloads ? "检查缓存、应用安全和系统负载，\n找出下载目录里的重复文件。" : "检查缓存、应用安全和系统负载，\n查找值得整理的项目。")
                             .font(.system(size: 15)).lineSpacing(5)
                             .foregroundStyle(Color.adaptive(0x456571, 0xBED2D9)).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
-                        Button { store.start(.smart) } label: {
-                            Label("开始扫描", systemImage: "sparkles").font(.system(size: 16, weight: .semibold))
-                                .frame(width: 109, height: 46)
-                        }.buttonStyle(AccentButtonStyle()).padding(.top, 23).disabled(store.busy)
+                        HStack(spacing: 12) {
+                            Button { store.start(.smart) } label: {
+                                Label("开始扫描", systemImage: "sparkles").font(.system(size: 16, weight: .semibold))
+                                    .frame(width: 104, height: 46)
+                            }.buttonStyle(AccentButtonStyle()).disabled(store.busy)
+                            Button { store.diagnose() } label: {
+                                Label("智能提速", systemImage: "bolt.fill").font(.system(size: 15, weight: .semibold))
+                                    .frame(width: 100, height: 46)
+                            }.buttonStyle(SoftButtonStyle()).background(.regularMaterial, in: Capsule())
+                                .help("用约 6 秒定位持续繁忙的应用和内存交换，检测不会关闭应用。")
+                        }.padding(.top, 23)
                     }
                 }.padding(.leading, 34).frame(width: size.size.width * 0.52, alignment: .leading)
             }

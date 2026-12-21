@@ -14,11 +14,11 @@ struct Toolbox: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 12) {
-                        button("浏览器标签整理", "检查 Safari 和 Chrome 重复标签", "rectangle.on.rectangle", .ocean) { store.browserSheet = true }
+                        button("浏览器标签整理", "查重复网页，暂存 Chrome 标签", "rectangle.on.rectangle", .ocean) { store.browserSheet = true }
                         button("收件箱整理", "按发件人汇总 Apple 邮件", "envelope.badge", .coral) { store.mailSheet = true }
                         button("登录项与后台活动", "管理随系统登录启动的程序", "power", .breeze) { SMAppService.openSystemSettingsLoginItems() }
                         button("屏幕清洁模式", "黑屏擦拭，连按两次 Esc 退出", "display", .iris) { store.showScreenCare = true }
-                        button("系统维护与快照", "刷新 DNS、查看本地快照", "wrench.adjustable", .breeze) { store.showMaintenance = true; store.page = .performance }
+                        button("系统维护与快照", "刷新 DNS、查看本地快照", "wrench.adjustable", .breeze) { store.performanceSection = .tools; store.page = .performance }
                         button("应用权限", "检查隐私与安全性设置", "lock.shield", .ocean) { store.inspector.tab = 2; store.page = .protection }
                     }
                     KindGrid(options: items.filter { matches($0.title + $0.info) }) { store.open($0) }

@@ -3,9 +3,9 @@ import BreezeCore
 
 @MainActor final class AppStore: ObservableObject {
     @Published var page: Page = .home {
-        didSet { if page != .performance { showMaintenance = false } }
+        didSet { if page != .performance { performanceSection = .speed } }
     }
-    var showMaintenance = false
+    @Published var performanceSection: PerformanceSection = .speed
     @Published var active: Operation?
     @Published var status = ""
     @Published var step = 0
@@ -29,7 +29,20 @@ import BreezeCore
     @Published var excluded: [URL] = (UserDefaults.standard.stringArray(forKey: "excluded") ?? []).map { URL(fileURLWithPath: $0) } {
         didSet { UserDefaults.standard.set(excluded.map(\.path), forKey: "excluded") }
     }
-    let monitor = SystemMonitor()
+    let monitor: SystemMonitor
+    let speed: SpeedController
+
+    init() {
+        let monitor = SystemMonitor()
+        self.monitor = monitor
+        self.speed = SpeedController(monitor: monitor)
+    }
+
+    func diagnose() {
+        performanceSection = .speed
+        page = .performance
+        speed.start()
+    }
     let inventory = AppInventory()
     let inspector = ThreatInspector()
     private let recycler = TrashService()

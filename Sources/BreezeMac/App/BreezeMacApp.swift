@@ -4,6 +4,16 @@ import BreezeCore
 @main
 enum BreezeEntry {
     @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().first == "--diagnose" {
+            let done = DispatchSemaphore(value: 0)
+            Task.detached(priority: .utility) {
+                do { try await SpeedProbe.collect().printSummary() }
+                catch { fputs("采样中断，请重试。\n", stderr); exit(1) }
+                done.signal()
+            }
+            done.wait()
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--audit" {
             let done = DispatchSemaphore(value: 0)
             let skip = (UserDefaults.standard.stringArray(forKey: "excluded") ?? []).map { URL(fileURLWithPath: $0) }
@@ -31,7 +41,28 @@ enum BreezeEntry {
     }
 }
 
+@MainActor
+private final class QuitGuard: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard BrowserCareView.hasStashedTabs else { return .terminateNow }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "还有暂存的 Chrome 网页"
+        if BrowserCareView.isStashing {
+            alert.informativeText = "网页正在暂存，请等待操作结束后再退出。"
+            alert.addButton(withTitle: "继续等待")
+            alert.runModal()
+            return .terminateCancel
+        }
+        alert.informativeText = "退出后，这次暂存的网址会清空。可先到「浏览器标签整理 → 已暂存」重开网页或另存网址。"
+        alert.addButton(withTitle: "取消退出")
+        alert.addButton(withTitle: "清空暂存并退出")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+}
+
 struct BreezeMacApp: App {
+    @NSApplicationDelegateAdaptor(QuitGuard.self) private var quitGuard
     @StateObject private var store = AppStore()
     @AppStorage("showMenu") var showMenu = true
 
@@ -53,6 +84,8 @@ struct BreezeMacApp: App {
             CommandMenu("工具") {
                 Button("智能体检") { store.start(.smart) }
                     .keyboardShortcut("r").disabled(store.busy)
+                Button("智能提速") { store.diagnose() }
+                    .keyboardShortcut("b", modifiers: [.command, .shift])
                 Button("停止扫描") { store.cancel() }
                     .keyboardShortcut(".").disabled(store.active == nil)
                 Divider()
@@ -63,13 +96,24 @@ struct BreezeMacApp: App {
             }
         }
         Settings { Preferences(store: store).tint(.breeze) }
-        MenuBarExtra("BreezeMac", systemImage: "wind", isInserted: $showMenu) {
+        MenuBarExtra(isInserted: $showMenu) {
             MonitorMenu(store: store, monitor: store.monitor)
+        } label: {
+            StatusIcon(monitor: store.monitor)
         }.menuBarExtraStyle(.window)
     }
 }
 
+private struct StatusIcon: View {
+    @ObservedObject var monitor: SystemMonitor
+    @AppStorage("pressureIcon") private var alerts = true
+    var body: some View {
+        Label("BreezeMac", systemImage: alerts ? (monitor.alertSymbol ?? "wind") : "wind")
+    }
+}
+
 private struct MonitorMenu: View {
+    @AppStorage("pressureIcon") private var alerts = true
     @ObservedObject var store: AppStore
     @ObservedObject var monitor: SystemMonitor
     @Environment(\.openWindow) var open
@@ -91,8 +135,9 @@ private struct MonitorMenu: View {
             metric("内存", monitor.memoryReady ? memorySize(monitor.memoryUsed) : "—", monitor.memoryPercent, .iris)
             metric("磁盘", monitor.diskTotal > 0 ? "剩余 " + Units.bytes(monitor.diskFree) : "—", monitor.diskPercent, .ocean)
             Text(monitor.advice).foregroundStyle(Color.subtle).font(.callout)
+            Toggle("高负载时切换菜单栏图标", isOn: $alerts).font(.caption)
             HStack {
-                Button("查看性能") { navigate(.performance) }.buttonStyle(SoftButtonStyle())
+                Button("智能提速") { store.diagnose(); navigate(.performance) }.buttonStyle(SoftButtonStyle())
                 Spacer()
                 Button(store.active == nil ? "智能体检" : "查看进度") {
                     navigate(store.active?.page ?? .home)
