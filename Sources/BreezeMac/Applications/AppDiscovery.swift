@@ -30,7 +30,7 @@ struct InstalledApp: Identifiable, Hashable, Sendable {
 enum AppDiscovery {
     static let home = FileManager.default.homeDirectoryForCurrentUser
     static let roots = [URL(fileURLWithPath: "/Applications", isDirectory: true), home.appendingPathComponent("Applications")]
-    
+
     static func accepts(_ id: String) -> Bool {
         id.lowercased() != "com.apple" && id.utf8.count <= 255 &&
             id.range(of: #"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z"#, options: .regularExpression) != nil

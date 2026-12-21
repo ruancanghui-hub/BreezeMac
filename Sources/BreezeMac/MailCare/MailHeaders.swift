@@ -122,7 +122,7 @@ enum MailHeaders {
         }) else { throw MailIssue.unavailable }
         return process.processIdentifier
     }
-    
+
     private static func run(_ handler: String, arguments: [Any], pid: pid_t) throws -> NSAppleEventDescriptor {
         try Task.checkCancellation()
         guard try mailPID() == pid else { throw MailIssue.changed }

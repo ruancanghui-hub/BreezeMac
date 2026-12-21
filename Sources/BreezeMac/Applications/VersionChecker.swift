@@ -21,7 +21,7 @@ final class VersionChecker: ObservableObject {
     let country: String = Locale.current.region?.identifier ?? "US"
     let brew = HomebrewClient.installed
     var busy: Bool { activity != nil || installing != nil }
-    
+
     func reset() {
         guard installing == nil else { return }
         task?.cancel()
@@ -30,7 +30,7 @@ final class VersionChecker: ObservableObject {
         note = nil
         status = nil
     }
-    
+
     func stopChecking() {
         task?.cancel()
         activity = nil
@@ -95,7 +95,7 @@ final class VersionChecker: ObservableObject {
             activity = nil
         }
     }
-    
+
     func openStore(id: Int? = nil) {
         let page = id.map { "macappstore://apps.apple.com/\(country.lowercased())/app/id\($0)" }
             ?? "macappstore://showUpdatesPage"
@@ -106,7 +106,7 @@ final class VersionChecker: ObservableObject {
             note = "找不到 App Store，请在「应用程序」中手动打开。"
         }
     }
-    
+
     func upgrade(_ offer: VersionOffer) {
         guard !busy, let brew, offer.storeID == nil, offers.contains(where: { $0.id == offer.id }) else { return }
         installing = offer.name
@@ -133,7 +133,7 @@ private struct StoreLookup: Decodable {
         let kind: String
     }
     let results: [Entry]
-    
+
     static func version(of bundle: String, country: String, session: URLSession) async throws -> Entry? {
         var components = URLComponents()
         components.scheme = "https"
@@ -155,7 +155,7 @@ struct HomebrewClient: Sendable {
     static let installed: Self? = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
         .first(where: { FileManager.default.isExecutableFile(atPath: $0) })
         .map { Self(executable: URL(fileURLWithPath: $0)) }
-    
+
     private struct Report: Decodable {
         let casks: [Cask]
         struct Cask: Decodable {
@@ -179,7 +179,7 @@ struct HomebrewClient: Sendable {
         let output = try run(["outdated", "--cask", "--json=v2"], inspecting: true)
         return try Self.decode(output)
     }
-    
+
     func upgrade(_ token: String) -> Bool {
         guard Self.isToken(token) else { return false }
         do {

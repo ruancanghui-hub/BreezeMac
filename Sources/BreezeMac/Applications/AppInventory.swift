@@ -26,7 +26,7 @@ final class AppInventory: ObservableObject {
     private var measurements: Task<Void, Never>?
     private var leftoverScan: Task<Void, Never>?
     private var exclusions = [String]()
-    
+
     var summary: String {
         guard inspected else { return reading ? "正在读取应用…" : "查看应用与更新" }
         if measured < apps.count { return "\(apps.count) 款应用 · 正在统计空间" }
@@ -35,7 +35,7 @@ final class AppInventory: ObservableObject {
         let estimate = sizes.count == apps.count ? "" : "已知 "
         return "\(apps.count) 款应用 · \(estimate)\(appSizeLabel(sizes.reduce(0, +)))"
     }
-    
+
     func needsRefresh(excluding paths: [URL]) -> Bool {
         (!reading && !inspected) || exclusions != paths.map { $0.standardizedFileURL.path }
     }
@@ -70,13 +70,13 @@ final class AppInventory: ObservableObject {
             }
         }
     }
-    
+
     func related(to app: InstalledApp, excluding paths: [URL]) async -> [Candidate] {
         guard !app.isProtected, apps.filter({ $0.identifier == app.identifier }).count == 1 else { return [] }
         let ignores = paths.map { $0.standardizedFileURL.path }
         return await appWorker { AppDiscovery.linkedFiles(id: app.identifier, excluding: ignores) }
     }
-    
+
     func searchLeftovers() {
         guard inspected, !checkingLeftovers else { return }
         checkingLeftovers = true
@@ -129,7 +129,7 @@ extension AppDiscovery {
         }
         return rows
     }
-    
+
     static func orphanCaches(installed: Set<String>, excluding paths: [String]) -> [Candidate] {
         let library = home.appendingPathComponent("Library")
         let manager = FileManager.default

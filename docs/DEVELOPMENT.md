@@ -1,0 +1,87 @@
+# 构建、测试与排障
+
+[返回项目首页](../README.md) · [使用指南](USER_GUIDE.md)
+
+## 构建环境
+
+项目使用 Swift Package Manager。部署目标为 macOS 14，构建工具和部署目标是两个独立条件。已在 Apple 芯片、macOS 26.6、Xcode 26.6、Swift 6.3.3 上验证编译。没有第三方 Swift 包依赖。ClamAV 和 Homebrew 属于可选的运行时工具。
+
+在终端确认当前工具链能找到 Xcode 和 macOS SDK。
+
+```bash
+xcode-select -p
+xcodebuild -version
+xcrun --sdk macosx --show-sdk-path
+swift --version
+```
+
+## 从干净目录构建
+
+```bash
+git clone https://github.com/ruancanghui-hub/BreezeMac.git
+cd BreezeMac
+./script/build_and_run.sh --build
+codesign --verify --deep --strict --verbose=2 dist/BreezeMac.app
+open dist/BreezeMac.app
+```
+
+默认构建当前 Mac 架构的二进制。打包脚本会将 [Info.plist](../Artwork/Info.plist)、配图和由 [Icon.swift](../script/Icon.swift) 生成的图标装入应用包，再使用本地临时签名。签名校验用于核对包的完整性，当前版本未经 Developer ID 签名和 Apple 公证。
+
+| 在仓库根目录运行 | 结果 |
+| --- | --- |
+| `./script/build_and_run.sh` | 编译、打包发布版并打开 |
+| `./script/build_and_run.sh --build` | 仅生成 `dist/BreezeMac.app`，不启动图形界面 |
+| `./script/build_and_run.sh --debug` | 生成并打开 `.build/BreezeMac-Debug.app` |
+| `./script/build_and_run.sh --verify` | 打开发布版后检查进程，需可用的桌面会话 |
+| `./script/preview.sh` | 将独立渲染的界面保存到 `.build/preview/` |
+| `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --audit` | 在终端执行只读快速扫描并输出汇总 |
+
+开发时可在 Xcode 打开 [Package.swift](../Package.swift)。需要验证应用图标、配图、权限说明和 Apple 事件时，请用打包脚本生成的应用包。
+
+## 测试
+
+在已审阅并信任项目源码的前提下执行以下命令。脚本把编译缓存放在当前工程的 `.build` 目录中。只运行默认 SwiftPM 测试也可以使用 `swift test`。
+
+```bash
+source script/environment.sh
+swift test --disable-sandbox
+```
+
+| 测试集 | 主要覆盖范围 |
+| --- | --- |
+| [CleanupTests](../Tests/BreezeCoreTests/CleanupTests.swift) | 缓存与日志建议、排除项、开发目录保护、30 天筛选、取消 |
+| [ClutterTests](../Tests/BreezeCoreTests/ClutterTests.swift) | 重复内容、链接、图片特征、云端只读、占用归类和中途变化 |
+| [TrashTests](../Tests/BreezeCoreTests/TrashTests.swift) | 临时模拟废纸篓、保留原件、身份替换、恢复冲突、运行中应用和浏览器记录保护 |
+
+1.0.0 的 28 项测试在隔离目录内通过。独立界面检查覆盖九个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
+
+完整的桌面验收还需要在正常登录的 Mac 上检查启动及权限交互。可以先在个人目录创建测试文件夹，放入两个内容相同的临时文件，通过「文件整理 → 重复文件」检查原件锁定。只对自己新建的副本测试放回流程，避免用工作资料做删除测试。浏览器、邮件授权、商店更新及管理员维护需要分别验证。
+
+## 工程导航
+
+| 位置 | 职责 |
+| --- | --- |
+| [Sources/BreezeCore](../Sources/BreezeCore) | 只读扫描、候选项、文件身份验证与废纸篓恢复 |
+| [AppStore.swift](../Sources/BreezeMac/Stores/AppStore.swift) | 扫描调度、取消、排除路径、操作复核、历史记录 |
+| [Views](../Sources/BreezeMac/Views) | 主窗口、体检首页、清理和文件列表、空间图、设置 |
+| [Performance](../Sources/BreezeMac/Performance) | 系统采样、应用占用、基线比较和维护任务 |
+| [Applications](../Sources/BreezeMac/Applications) | 应用枚举、关联文件和更新来源 |
+| [Protection](../Sources/BreezeMac/Protection) | 签名、启动项、隐私痕迹和可选本机病毒库 |
+| [BrowserCare](../Sources/BreezeMac/BrowserCare) · [MailCare](../Sources/BreezeMac/MailCare) · [ScreenCare](../Sources/BreezeMac/ScreenCare) | 各自独立的辅助工具 |
+
+## 常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 下载 ZIP 后没有应用 | GitHub 的「Download ZIP」提供源码。在解压后的 `Package.swift` 所在目录运行 `bash script/build_and_run.sh --build` |
+| 终端显示脚本没有执行权限 | 在仓库根目录运行 `chmod +x script/build_and_run.sh script/preview.sh`，再执行构建命令 |
+| 找不到 SDK 或 Xcode | 先启动完整 Xcode 完成首次设置。在 Xcode 设置的「Locations」中选择对应的 Command Line Tools，再执行环境检查 |
+| 编译成功但无法打开窗口 | 检查 `dist/BreezeMac.app/Contents/MacOS/BreezeMac` 是否存在，运行上方签名校验，在已登录的图形会话中打开。受限或无桌面环境可先用 `--audit` 验证可执行文件 |
+| 某目录无结果或无法访问 | 检查扫描位置、阈值、排除项和扫描提示。邮件等受保护位置需深度扫描及相应授权。修改权限后重新打开应用再扫描 |
+| 无法读取 Safari、Chrome 或邮件 | 先打开目标应用，再手动发起读取，核对系统设置中的「隐私与安全性 → 自动化」。Safari 可能包含无痕窗口，请先确认 |
+| 找不到可选工具 | Homebrew 检查 `/opt/homebrew/bin/brew` 和 `/usr/local/bin/brew`。ClamAV 检查同目录下的 `clamscan`，还支持 `/opt/local/bin/clamscan` |
+| 项目被跳过或无法放回 | 退出相关应用，检查同名冲突、原目录和废纸篓。候选项在扫描后发生变化时请重新扫描。详细步骤见[使用指南](USER_GUIDE.md) |
+
+## 反馈问题
+
+请在 [GitHub Issues](https://github.com/ruancanghui-hub/BreezeMac/issues) 提供系统与芯片类型、应用版本、重现步骤、预期结果、实际表现。构建问题可附上 Xcode 与 Swift 版本和最先出现的错误。提交前移除个人路径、邮件信息、标签页标题、密钥及其他敏感数据。
