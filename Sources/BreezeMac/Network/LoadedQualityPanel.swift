@@ -6,6 +6,7 @@ import SwiftUI
 struct LoadedQualityPanel: View {
     let blocked: Bool
     @Binding var running: Bool
+    let onCapacity: (LinkCapacity?) -> Void
     @State private var confirming = false
     @State private var active: LoadedQualityTest?
     @State private var task: Task<Void, Never>?
@@ -91,8 +92,12 @@ struct LoadedQualityPanel: View {
                 }
             }
             do {
+                let startLink = await NetworkLinkProbe.collect()
+                try Task.checkCancellation()
                 let result = try await test.measure()
+                let endLink = await NetworkLinkProbe.collect()
                 guard active === test else { return }
+                onCapacity(LinkCapacity(quality: result, start: startLink, end: endLink))
                 previous = latest
                 latest = result
             } catch {

@@ -17,12 +17,7 @@ struct TrafficPanel: View {
     @State private var requestID = UUID()
     @State private var quitting = false
 
-    private struct Row: Identifiable {
-        let item: AppUsage
-        let rate: TrafficSample.Rate
-        let measured: ContinuousClock.Instant
-        var id: pid_t { item.id }
-    }
+    private typealias Row = AppTrafficProbe.Row
 
     private var disabled: Bool { blocked || running || session.busy || speed.busy }
 
@@ -67,7 +62,7 @@ struct TrafficPanel: View {
                         Text(rate(row.rate.received)).frame(width: 108, alignment: .trailing)
                         Text(rate(row.rate.sent)).frame(width: 108, alignment: .trailing)
                         Group {
-                            if let reason = reason(row) {
+                            if let reason = AppTrafficProbe.reason(row, speed: speed) {
                                 Text(reason).foregroundStyle(Color.subtle).font(.callout)
                             } else {
                                 Button("退出并复测…") { pending = row }.buttonStyle(.link).disabled(disabled)
@@ -117,15 +112,6 @@ struct TrafficPanel: View {
         return Units.bytes(Int64(bytes)) + "/s"
     }
 
-    private func reason(_ row: Row) -> String? {
-        guard row.measured.duration(to: .now) < .seconds(90) else { return "需重新采样" }
-        let identity = (row.item.name + " " + (row.item.app.bundleIdentifier ?? "")).lowercased()
-        let tools = ["vpn", "proxy", "clash", "surge", "firewall", "wireguard", "tailscale",
-                     "antivirus", "little snitch", "网络扩展", "代理", "防火墙"]
-        if tools.contains(where: identity.contains) { return "仅查看" }
-        return speed.reason(row.item)
-    }
-
     private func stop() {
         guard job != nil else { return }
         requestID = UUID()
@@ -172,18 +158,18 @@ struct TrafficPanel: View {
             }
             guard !Task.isCancelled else { return }
             if let row {
-                guard !session.busy, !speed.busy, reason(row) == nil else {
+                guard !session.busy, !speed.busy, AppTrafficProbe.reason(row, speed: speed) == nil else {
                     warning = "应用状态已改变或采样过期，请重新检查。"
                     return
                 }
-                await session.run([row.item], protected: speed.protected)
+                let closed = await session.run([row.item], protected: speed.protected)
                 guard requestID == token else { return }
                 message = session.messages.last
-                didQuit = row.item.app.isTerminated && session.reopenable.contains { $0.id == row.item.app.bundleIdentifier }
+                didQuit = closed.contains(row.id)
                 quitting = false
             }
             do {
-                let results = try await Self.read()
+                let results = try await AppTrafficProbe.read()
                 guard requestID == token else { return }
                 if results.isEmpty {
                     warning = "本次未观察到可识别的传输，可在活动监视器的「网络」中检查后台服务。"
@@ -194,42 +180,5 @@ struct TrafficPanel: View {
                 warning = "暂时无法读取应用流量。请在活动监视器的「网络」中查看收发情况。"
             }
         }
-    }
-
-    private enum SampleError: Error { case unavailable }
-
-    private static func snapshot(_ pids: [pid_t]) async throws -> TrafficSample {
-        try Task.checkCancellation()
-        let usage = await Task.detached(priority: .utility) { UsageSnapshot.collect(pids) }.value
-        try Task.checkCancellation()
-        let bytes = try await TrafficSample.readCounters()
-        let time = ProcessInfo.processInfo.systemUptime
-        guard let sample = TrafficSample(csv: bytes, timestamp: time, starts: usage.measurements.mapValues(\.born),
-                                         family: usage.family) else { throw SampleError.unavailable }
-        return sample
-    }
-
-    private static func read() async throws -> [Row] {
-        let apps = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier > 1 &&
-                $0.processIdentifier != getpid() && $0.launchDate != nil
-        }
-        let pids = apps.map(\.processIdentifier)
-        guard !pids.isEmpty else { throw SampleError.unavailable }
-        let first = try await snapshot(pids)
-        try await Task.sleep(for: .seconds(3))
-        let last = try await snapshot(pids)
-        try Task.checkCancellation()
-        guard let rates = last.rates(since: first) else { throw SampleError.unavailable }
-        let measured = ContinuousClock.now
-        return apps.compactMap { app -> Row? in
-            let pid = app.processIdentifier
-            guard !app.isTerminated, app == NSRunningApplication(processIdentifier: pid),
-                  let rate = rates[pid], rate.total > 0 else { return nil }
-            let item = AppUsage(app: app, name: app.localizedName ?? app.bundleIdentifier ?? "应用",
-                                cpu: nil, bytes: nil, launch: app.launchDate,
-                                canQuit: AppUsage.isUserApplication(app), id: pid)
-            return Row(item: item, rate: rate, measured: measured)
-        }.sorted { $0.rate.total > $1.rate.total }
     }
 }

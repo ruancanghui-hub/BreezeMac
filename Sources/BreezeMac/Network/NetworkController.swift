@@ -12,6 +12,16 @@ final class NetworkController: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var updating = false
     @Published private(set) var repairing = false
+    @Published var goal = NetworkGoal.browsing
+    @Published private(set) var plan: NetworkBoostPlan?
+    @Published private(set) var boostStage: String?
+    @Published private(set) var actionNotes: [String] = []
+    @Published private(set) var quitIDs = Set<UUID>()
+    private var capacity: LinkCapacity?
+    typealias TrafficProbe = @MainActor () async throws -> [AppTrafficProbe.Row]
+    private let traffic: TrafficProbe
+    private let boostLink: () async -> NetworkLinkSnapshot
+    private let reviewTraffic: TrafficProbe
     private var work: Task<Void, Never>?
     private var refresh: Task<Void, Never>?
     private var generation = UUID()
@@ -19,10 +29,16 @@ final class NetworkController: ObservableObject {
     typealias RoundUpdate = @Sendable (Int) async -> Void
     private let sample: (@escaping RoundUpdate) async throws -> NetworkAssessment
 
-    init(sample: @escaping (@escaping RoundUpdate) async throws -> NetworkAssessment = {
+    init(traffic: @escaping TrafficProbe = { try await AppTrafficProbe.sustained() },
+         reviewTraffic: @escaping TrafficProbe = { try await AppTrafficProbe.read() },
+         boostLink: @escaping () async -> NetworkLinkSnapshot = { await NetworkLinkProbe.collect() },
+         sample: @escaping (@escaping RoundUpdate) async throws -> NetworkAssessment = {
         try await NetworkController.check(progress: $0)
     }) {
         self.sample = sample
+        self.traffic = traffic
+        self.boostLink = boostLink
+        self.reviewTraffic = reviewTraffic
     }
 
     var measuring: Bool { round != nil }
@@ -63,6 +79,8 @@ final class NetworkController: ObservableObject {
         let id = UUID()
         generation = id
         if !afterRefresh { message = nil }
+        plan = nil
+        actionNotes = []
         round = 0
         work = Task {
             defer {
@@ -104,12 +122,16 @@ final class NetworkController: ObservableObject {
         work?.cancel()
         work = nil
         round = nil
-        message = "已停止检测。" + (current == nil ? "" : "下方保留上次完成的结果。")
+        let wasBoosting = boostStage != nil
+        boostStage = nil
+        message = (wasBoosting ? "已停止提速。已发出的退出请求仍可能生效。" : "已停止检测。") + (current == nil ? "" : "下方保留上次完成的结果。")
     }
 
     func clear() {
         guard !busy else { return }
         previous = nil
+        plan = nil
+        actionNotes = []
         current = nil
         message = nil
     }
@@ -153,10 +175,180 @@ final class NetworkController: ObservableObject {
         message = "请手动打开「系统设置 → 网络」。"
     }
 
+    func openActivityMonitor() {
+        if !NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")) {
+            message = "请手动打开「应用程序 → 实用工具 → 活动监视器 → 网络」。"
+        }
+    }
+
     func wirelessDiagnostics() {
         let url = URL(fileURLWithPath: "/System/Library/CoreServices/Applications/Wireless Diagnostics.app")
         if !NSWorkspace.shared.open(url) {
             message = "按住 Option 点按菜单栏 Wi-Fi 图标，再选「打开无线诊断」。"
+        }
+    }
+}
+
+struct NetworkBoostPlan: Identifiable {
+    let id = UUID()
+    let report: NetworkAssessment
+    let baseline: NetworkAssessment?
+    let policy: BoostPolicy
+    let rows: [AppTrafficProbe.Row]?
+    let linkConsistent: Bool
+    let closedCount: Int
+    let observed: TrafficSample.Rate?
+    let priorObserved: TrafficSample.Rate?
+
+    var canAct: Bool { linkConsistent && report.canRelieveTraffic }
+    var evidence: BoostEvidence? {
+        guard let baseline else { return nil }
+        return linkConsistent ? .compare(before: baseline, after: report) : .insufficient
+    }
+}
+
+extension NetworkController {
+    func rememberCapacity(_ reading: LinkCapacity?) { capacity = reading }
+
+    /// Start and recheck share a measurement pipeline. A scan never has permission to quit.
+    func boost(_ goal: NetworkGoal, speed: SpeedController,
+               reviewing id: UUID? = nil, selected: Set<pid_t> = []) {
+        guard !busy, !speed.busy, !speed.session.busy, MaintenanceSession.shared.running == nil else { return }
+        let old = id == nil ? nil : plan
+        guard id == old?.id, old == nil || old?.policy.goal == goal,
+              selected.isEmpty || (old?.canAct == true && selected.count <= 3) else { return }
+        let targets = old?.rows?.filter { selected.contains($0.id) } ?? []
+        guard targets.count == selected.count else { return }
+        refresh?.cancel()
+        updating = false
+        actionNotes = []
+        message = nil
+        round = 0
+        boostStage = targets.isEmpty ? "正在分析持续传输" : "正在复核所选应用"
+        let token = UUID()
+        generation = token
+        work = Task {
+            defer {
+                if generation == token {
+                    round = nil
+                    boostStage = nil
+                    work = nil
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                var closed = 0
+                if let old, !targets.isEmpty {
+                    closed = try await release(targets, plan: old, speed: speed)
+                    try Task.checkCancellation()
+                    guard closed > 0 else {
+                        message = "没有确认退出的应用。请重新检查占用或在原应用内暂停传输。"
+                        return
+                    }
+                }
+                boostStage = old == nil ? "正在分析持续传输" : "正在复测网页和应用流量"
+                // Observe the path across the full traffic window, not only the shorter HEAD checks.
+                let first = await boostLink()
+                try Task.checkCancellation()
+                async let observations = optionalTraffic()
+                let report = try await sample { [weak self] n in
+                    await self?.setRound(n, id: token)
+                }
+                let readings = await observations
+                let last = await boostLink()
+                try Task.checkCancellation()
+                guard generation == token else { return }
+                let consistent = !report.changed && NetworkAssessment.similar(first, report.link) &&
+                    NetworkAssessment.similar(report.link, last)
+                let policy = BoostPolicy(goal, link: report.link, capacity: consistent ? capacity : nil)
+                let ranked = readings?.filter { policy.relevant($0.rate) }.sorted {
+                    let a = policy.priority($0.rate), b = policy.priority($1.rate)
+                    return a == b ? $0.id < $1.id : a > b
+                }
+                let baseline = old?.linkConsistent == true ? old?.report : nil
+                let total = readings?.reduce(into: TrafficSample.Rate()) { total, row in
+                    total.received += row.rate.received
+                    total.sent += row.rate.sent
+                }
+                plan = NetworkBoostPlan(report: report, baseline: baseline, policy: policy, rows: ranked,
+                                        linkConsistent: consistent, closedCount: closed,
+                                        observed: total, priorObserved: old?.observed)
+                link = last
+                previous = baseline
+                current = report
+            } catch {
+                if generation == token, !Task.isCancelled {
+                    message = "检测未完成，保留上次结果。可重新检测，已退出的应用可从下方重开。"
+                }
+            }
+        }
+    }
+
+    private func optionalTraffic() async -> [AppTrafficProbe.Row]? {
+        do { return try await traffic() }
+        catch { return nil }
+    }
+
+    private func release(_ targets: [AppTrafficProbe.Row], plan: NetworkBoostPlan,
+                         speed: SpeedController) async throws -> Int {
+        let start = await boostLink()
+        try Task.checkCancellation()
+        guard plan.report.permitsAction(on: start) else {
+            actionNotes = ["样本已过期或连接有变化，已跳过退出。"]
+            return 0
+        }
+        // Re-read actual byte counters after confirmation. An already completed transfer
+        // should never be a reason to quit an idle app.
+        var count = 0
+        for target in targets {
+            try Task.checkCancellation()
+            boostStage = "正在复核「\(target.item.name)」的传输"
+            let current: [AppTrafficProbe.Row]
+            do { current = try await reviewTraffic() }
+            catch {
+                try Task.checkCancellation()
+                actionNotes.append("无法复核实时流量，已停止发送退出请求。")
+                break
+            }
+            let path = await boostLink()
+            try Task.checkCancellation()
+            guard !speed.busy, !speed.session.busy, MaintenanceSession.shared.running == nil,
+                  plan.report.permitsAction(on: path), visible,
+                  let live = current.first(where: { $0.id == target.id }),
+                  live.item.launch == target.item.launch, live.item.app == target.item.app,
+                  live.item.app.bundleIdentifier == target.item.app.bundleIdentifier,
+                  plan.policy.relevant(live.rate),
+                  AppTrafficProbe.reason(target, speed: speed) == nil,
+                  AppTrafficProbe.reason(live, speed: speed) == nil else {
+                actionNotes.append("\(target.item.name) · 占用降低、状态有变或受到保护，已跳过")
+                continue
+            }
+            boostStage = "正在请求退出「\(target.item.name)」"
+            let bundleID = live.item.app.bundleIdentifier
+            let closed = await speed.session.run([live.item], protected: speed.protected)
+            if closed.contains(live.id),
+               let entry = speed.session.reopenable.last(where: { $0.id == bundleID }) {
+                quitIDs.insert(entry.eventID)
+                count += 1
+            }
+            try Task.checkCancellation()
+            actionNotes.append(contentsOf: speed.session.messages)
+        }
+        return count
+    }
+
+    func restore(_ speed: SpeedController) {
+        guard !busy, !speed.busy, !speed.session.busy, !quitIDs.isEmpty else { return }
+        let targets = quitIDs
+        Task {
+            guard !busy, !speed.session.busy, !speed.busy else { return }
+            await speed.session.reopenOnly(targets)
+            quitIDs.formIntersection(speed.session.reopenable.map(\.eventID))
+            actionNotes = speed.session.messages
+            message = "重开操作已结束，之前的检测结果仅供参考。"
+            plan = nil
+            previous = nil
+            current = nil
         }
     }
 }

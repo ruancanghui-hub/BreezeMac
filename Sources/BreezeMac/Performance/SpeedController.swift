@@ -55,19 +55,19 @@ final class SpeedController: ObservableObject {
     }
 
     func togglePin(_ id: String) {
-        guard !busy, !id.isEmpty else { return }
+        guard !busy, !session.busy, !id.isEmpty else { return }
         if !pins.insert(id).inserted { pins.remove(id) }
         UserDefaults.standard.set(pins.sorted(), forKey: "appPins")
     }
 
     func setWork(_ flag: Bool) {
-        guard !busy else { return }
+        guard !busy, !session.busy else { return }
         protectWork = flag
         UserDefaults.standard.set(flag, forKey: "protectWork")
     }
 
     func start() {
-        guard !busy else { return }
+        guard !busy, !session.busy else { return }
         phase = .measuring
         step = 0
         notice = nil
@@ -75,7 +75,7 @@ final class SpeedController: ObservableObject {
     }
 
     func relieveSingle(_ item: AppUsage) {
-        guard !busy else { return }
+        guard !busy, !session.busy else { return }
         phase = .quitting
         job = Task {
             await session.run([item], protected: protected)
@@ -84,7 +84,7 @@ final class SpeedController: ObservableObject {
     }
 
     func relieve(_ items: [AppUsage]) {
-        guard !busy, !items.isEmpty, let current else { return }
+        guard !busy, !session.busy, !items.isEmpty, let current else { return }
         guard Date().timeIntervalSince(current.date) < 180 else {
             notice = "数据已超过 3 分钟，请重新检测后再选择。"
             return
@@ -101,7 +101,7 @@ final class SpeedController: ObservableObject {
     }
 
     func reopen(_ id: String? = nil) {
-        guard !busy else { return }
+        guard !busy, !session.busy else { return }
         phase = .reopening
         job = Task {
             if let id { await session.reopen(id) }

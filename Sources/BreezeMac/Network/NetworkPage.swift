@@ -4,6 +4,7 @@ import BreezeCore
 struct NetworkPage: View {
     @ObservedObject var model: NetworkController
     @ObservedObject var speed: SpeedController
+    let openBrowser: () -> Void
     @ObservedObject private var maintenance = MaintenanceSession.shared
     @State private var testingLoad = false
     @State private var testingTraffic = false
@@ -31,8 +32,22 @@ struct NetworkPage: View {
             if let message = model.message {
                 Label(message, systemImage: "info.circle").font(.callout).foregroundStyle(Color.subtle)
             }
+            if !model.measuring {
+                NetworkBoostActions(model: model, speed: speed, session: speed.session, blocked: blocked || model.busy)
+                if let plan = model.plan {
+                    NetworkBoostPanel(plan: plan, model: model, speed: speed, session: speed.session,
+                                      blocked: blocked || model.busy).id(plan.id)
+                }
+            }
             if let result = model.current, !model.measuring {
                 results(result)
+            }
+            if let plan = model.plan, plan.rows == nil {
+                HStack(spacing: 14) {
+                    Button("查看活动监视器") { model.openActivityMonitor() }
+                    Button("整理浏览器标签", action: openBrowser)
+                    Spacer()
+                }.buttonStyle(.link).font(.callout).padding(.horizontal, 4)
             }
             linkCard
             TrafficPanel(speed: speed, session: speed.session,
@@ -40,7 +55,7 @@ struct NetworkPage: View {
                          running: $testingTraffic,
                          recheck: model.current == nil ? nil : { model.start() })
             LoadedQualityPanel(blocked: model.busy || testingTraffic || maintenance.running != nil,
-                               running: $testingLoad)
+                               running: $testingLoad, onCapacity: model.rememberCapacity)
         }
         .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 28)
         .alert("刷新 DNS 缓存并复测？", isPresented: $confirmDNS) {
@@ -53,10 +68,26 @@ struct NetworkPage: View {
 
     private var headline: String {
         if model.repairing { return "正在刷新 DNS 缓存" }
+        if let stage = model.boostStage { return stage }
         if let round = model.round {
             return round == 0 ? "正在读取网络状态" : "正在检测 · 第 \(round) 轮 / \(WebCheck.rounds)"
         }
-        return model.current?.title ?? "网页打开慢？"
+        if let plan = model.plan, !plan.linkConsistent { return "网络状态已变化" }
+        if let evidence = model.plan?.evidence { return evidence.rawValue }
+        if let plan = model.plan, plan.canAct, let rows = plan.rows, !rows.isEmpty {
+            return "发现 \(rows.count) 个持续占网的应用"
+        }
+        return model.current?.title ?? "网络智能提速"
+    }
+
+    private var guidance: String {
+        if model.busy { return "请保持当前连接。停止后，不会再发送新的退出请求。" }
+        if let plan = model.plan {
+            if !plan.linkConsistent { return "请在连接稳定后重新检测。本次不会建议退出应用。" }
+            if plan.evidence != nil { return "对比两站网页响应中位数。站点负载、缓存和信号变化也会影响结果。" }
+            if plan.canAct, let rows = plan.rows, !rows.isEmpty { return "先在原应用暂停传输，也可以勾选闲置应用，确认退出后自动复测。" }
+        }
+        return model.current?.advice ?? model.goal.hint
     }
 
     private var hero: some View {
@@ -64,11 +95,16 @@ struct NetworkPage: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(headline).font(.system(size: 25, weight: .bold)).accessibilityAddTraits(.isHeader)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(model.busy
-                     ? "检测期间请保持当前网络连接，暂停其他测速。"
-                     : model.current?.advice ?? "先测网页响应，再找出占用带宽的应用。")
+                Text(guidance)
                     .font(.system(size: 14)).foregroundStyle(Color.subtle).lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
+                if !model.busy {
+                    Picker("优先场景", selection: $model.goal) {
+                        ForEach(NetworkGoal.allCases, id: \.self) { goal in Text(goal.rawValue).tag(goal) }
+                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 348)
+                        .help(model.goal.hint)
+                        .onChange(of: model.goal) { _, _ in model.clear() }
+                }
                 HStack(spacing: 12) {
                     if model.measuring {
                         ProgressView().controlSize(.small)
@@ -77,18 +113,19 @@ struct NetworkPage: View {
                         ProgressView().controlSize(.small)
                         Text("请在 macOS 授权窗口中确认。").font(.callout)
                     } else {
-                        Button { model.start() } label: {
-                            Label(model.current == nil ? "检测网页响应" : "重新检测",
-                                  systemImage: model.current == nil ? "waveform.path.ecg" : "arrow.clockwise")
+                        Button { model.boost(model.goal, speed: speed) } label: {
+                            Label(model.plan == nil ? "智能提速" : "重新分析", systemImage: "bolt.fill")
                                 .frame(minHeight: 38)
-                        }.buttonStyle(AccentButtonStyle()).disabled(blocked)
+                        }.buttonStyle(AccentButtonStyle()).disabled(blocked || speed.busy || speed.session.busy)
+                            .help("测量两段应用流量和网页响应。只在手动勾选并确认后退出应用。")
+                        Button("仅测网页") { model.start() }.buttonStyle(SoftButtonStyle()).disabled(blocked)
                         if let report = model.current, let link = model.link, report.canRefreshDNS(on: link) {
                             Button("刷新 DNS 并复测…") { confirmDNS = true }
                                 .buttonStyle(SoftButtonStyle()).disabled(blocked || model.updating)
                         }
                     }
                 }.padding(.top, 4)
-                Text("此项检测向 Apple 和 Microsoft 各请求 3 次网页响应头。")
+                Text("每轮向 Apple 和 Microsoft 各请求 3 次响应头。退出应用前会请你确认。")
                     .font(.system(size: 12)).foregroundStyle(Color.subtle)
                     .help("HTTPS HEAD · www.apple.com 和 www.microsoft.com，不跟随跳转，不使用浏览器 Cookie。")
             }
@@ -128,7 +165,7 @@ struct NetworkPage: View {
                 Divider().frame(height: 47)
                 timing("建立连接", check.connection, .ocean, "可能含 TLS 握手，代理连接或系统未返回时不显示。")
             }
-            if let previous = model.previous {
+            if let previous = model.previous, model.plan == nil {
                 HStack(spacing: 10) {
                     Text("上次 \(previous.check.successful)/\(previous.check.readings.count) 成功 · \(ms(previous.check.response))")
                     if let delta = model.difference {

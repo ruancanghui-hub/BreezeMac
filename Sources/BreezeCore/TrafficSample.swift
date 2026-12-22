@@ -66,20 +66,40 @@ public struct TrafficSample: Sendable {
     /// Vanished sockets may reset cumulative byte counts. Never subtract
     /// a larger baseline or assume a newly visible PID started at zero.
     public func rates(since old: Self) -> [Int32: Rate]? {
-        let seconds = timestamp - old.timestamp
-        guard (2.5...8).contains(seconds) else { return nil }
+        aggregate(old, via: nil)
+    }
+
+    /// Require two complete intervals from the same processes. Use the lower
+    /// rate per PID and direction before summing, never a family-wide spike.
+    public func sustainedRates(since first: Self, via middle: Self) -> [Int32: Rate]? {
+        aggregate(first, via: middle)?.filter { $0.value.total > 0 }
+    }
+
+    private func aggregate(_ old: Self, via middle: Self?) -> [Int32: Rate]? {
+        let boundary = middle ?? self
+        let firstInterval = boundary.timestamp - old.timestamp
+        let lastInterval = timestamp - (middle ?? old).timestamp
+        guard (2.5...8).contains(firstInterval), (2.5...8).contains(lastInterval) else { return nil }
+
         func stable(_ pid: Int32) -> Bool {
             guard let birth = starts[pid], birth > 0 else { return false }
-            return birth == old.starts[pid]
+            return birth == old.starts[pid] && birth == boundary.starts[pid]
         }
         var result: [Int32: Rate] = [:]
         for (root, pids) in family where stable(root) {
-            guard let original = old.family[root] else { continue }
-            for pid in Set(pids).intersection(original) where stable(pid) {
-                guard let now = counters[pid], let before = old.counters[pid],
-                      now.received >= before.received, now.sent >= before.sent else { continue }
-                result[root, default: Rate()].received += Double(now.received - before.received) / seconds
-                result[root, default: Rate()].sent += Double(now.sent - before.sent) / seconds
+            guard let original = old.family[root], let midway = boundary.family[root] else { continue }
+            let shared = Set(pids).intersection(original).intersection(midway)
+            for pid in shared where stable(pid) {
+                guard let now = counters[pid], let before = old.counters[pid], let split = boundary.counters[pid],
+                      now.received >= split.received, split.received >= before.received,
+                      now.sent >= split.sent, split.sent >= before.sent else { continue }
+                let lastStart = middle == nil ? before : split
+                result[root, default: Rate()].received += min(
+                    Double(split.received - before.received) / firstInterval,
+                    Double(now.received - lastStart.received) / lastInterval)
+                result[root, default: Rate()].sent += min(
+                    Double(split.sent - before.sent) / firstInterval,
+                    Double(now.sent - lastStart.sent) / lastInterval)
             }
         }
         return result

@@ -8,6 +8,7 @@ import Darwin
 final class ReliefSession: ObservableObject {
     struct Entry: Identifiable, Sendable {
         let id: String
+        let eventID = UUID()
         let name: String
         fileprivate let installation: Installation
     }
@@ -45,12 +46,14 @@ final class ReliefSession: ObservableObject {
     /// Stops future requests. An application may still finish handling a request already sent.
     func cancel() { cancelled = true }
 
-    func run(_ items: [AppUsage], protected: Set<String>) async {
-        guard !busy, !items.isEmpty else { return }
+    @discardableResult
+    func run(_ items: [AppUsage], protected: Set<String>) async -> Set<pid_t> {
+        guard !busy, !items.isEmpty else { return [] }
         busy = true
         defer { busy = false }
         messages = []
         cancelled = false
+        var confirmed = Set<pid_t>()
         var seen = Set<pid_t>()
         for item in items {
             let result: String
@@ -59,10 +62,11 @@ final class ReliefSession: ObservableObject {
             } else if !seen.insert(item.id).inserted {
                 result = "已跳过，重复选择"
             } else {
-                result = await quit(item, protected: protected)
+                result = await quit(item, protected: protected) { confirmed.insert(item.id) }
             }
             messages.append("\(item.name) · \(result)")
         }
+        return confirmed
     }
 
     /// Fast checks for visible rows. Process ownership, files and builds are checked at action time.
@@ -88,7 +92,7 @@ final class ReliefSession: ObservableObject {
         return nil
     }
 
-    private func quit(_ item: AppUsage, protected: Set<String>) async -> String {
+    private func quit(_ item: AppUsage, protected: Set<String>, confirmed: () -> Void) async -> String {
         guard let id = item.app.bundleIdentifier, !id.isEmpty, let url = item.app.bundleURL,
               let executable = item.app.executableURL else { return "已跳过，无法确认应用身份" }
         if let reason = skipReason(item, id: id, protected: protected) { return "已跳过，\(reason)" }
@@ -113,6 +117,7 @@ final class ReliefSession: ObservableObject {
         else { return "原实例已退出，应用已重新运行" }
         reopenable.removeAll { $0.id == id }
         reopenable.append(Entry(id: id, name: item.name, installation: installation))
+        confirmed()
         return "已退出"
     }
 
@@ -131,6 +136,10 @@ final class ReliefSession: ObservableObject {
     }
 
     func reopenAll() async { await reopenEntries(reopenable) }
+
+    func reopenOnly(_ ids: Set<UUID>) async {
+        await reopenEntries(reopenable.filter { ids.contains($0.eventID) })
+    }
 
     func reopen(_ id: String) async {
         await reopenEntries(reopenable.filter { $0.id == id })

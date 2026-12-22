@@ -113,7 +113,7 @@ public struct WebCheck: Sendable {
                   let a = site(target), b = previous.site(target)
                   return a.readings.count == Self.rounds && b.readings.count == Self.rounds &&
                       a.successful == Self.rounds && b.successful == Self.rounds &&
-                      a.hasProxy == b.hasProxy
+                      Set((a.readings + b.readings).map(\.viaProxy)).count == 1
               }) else { return nil }
         return now - before
     }

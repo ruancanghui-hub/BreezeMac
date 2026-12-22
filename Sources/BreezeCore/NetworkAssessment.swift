@@ -13,7 +13,7 @@ public struct NetworkAssessment: Sendable {
         self.changed = !Self.similar(start, end)
     }
 
-    private static func similar(_ a: NetworkLinkSnapshot, _ b: NetworkLinkSnapshot) -> Bool {
+    public static func similar(_ a: NetworkLinkSnapshot, _ b: NetworkLinkSnapshot) -> Bool {
         a.status == b.status && a.interface == b.interface && a.proxyEnabled == b.proxyEnabled &&
         a.isConstrained == b.isConstrained && a.isExpensive == b.isExpensive && a.supportsDNS == b.supportsDNS
     }

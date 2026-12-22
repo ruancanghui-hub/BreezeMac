@@ -59,4 +59,38 @@ final class TrafficSampleTests: XCTestCase {
         let idle = try XCTUnwrap(sample(csv, at: 3))
         XCTAssertEqual(idle.rates(since: before)?[10]?.total, 0)
     }
+
+    func testSustainedUsesDirectionalFloorPerProcessAndActualElapsedTime() throws {
+        let first = try XCTUnwrap(sample(",bytes_in,bytes_out\nA.10,0,0\nB.11,0,0"))
+        let middle = try XCTUnwrap(sample(",bytes_in,bytes_out\nA.10,600,30\nB.11,60,600", at: 3))
+        let last = try XCTUnwrap(sample(",bytes_in,bytes_out\nA.10,720,110\nB.11,860,640", at: 7))
+        let rates = try XCTUnwrap(last.sustainedRates(since: first, via: middle))
+        XCTAssertEqual(rates[10]?.received, 50)
+        XCTAssertEqual(rates[10]?.sent, 20)
+    }
+
+    func testSustainedRejectsAlternatingSpikesAndOneOffTransfers() throws {
+        let first = try XCTUnwrap(sample(",bytes_in,bytes_out\nA.10,0,0\nB.11,0,0"))
+        let middle = try XCTUnwrap(sample(",bytes_in,bytes_out\nA.10,90000,0\nB.11,0,90000", at: 3))
+        let last = try XCTUnwrap(sample(",bytes_in,bytes_out\nA.10,90000,90000\nB.11,90000,90000", at: 6))
+        XCTAssertEqual(last.sustainedRates(since: first, via: middle), [:])
+    }
+
+    func testSustainedRejectsTransientIdentityChangesMissingCountersAndReset() throws {
+        let csv = ",bytes_in,bytes_out\nB.11,200,300"
+        let first = try XCTUnwrap(sample(",bytes_in,bytes_out\nB.11,100,100"))
+        let last = try XCTUnwrap(sample(",bytes_in,bytes_out\nB.11,400,500", at: 6))
+        for middle in [
+            sample(csv, at: 3, starts: [10: 2, 11: 1]),
+            sample(csv, at: 3, starts: [10: 1, 11: 2]),
+            sample(csv, at: 3, family: [10: [10], 12: [12, 11]]),
+            sample(",bytes_in,bytes_out\nA.10,200,300", at: 3),
+            sample(",bytes_in,bytes_out\nB.11,90,300", at: 3),
+            sample(",bytes_in,bytes_out\nB.11,200,800", at: 3)
+        ] {
+            XCTAssertEqual(last.sustainedRates(since: first, via: try XCTUnwrap(middle)), [:])
+        }
+        XCTAssertNil(last.sustainedRates(since: first, via: try XCTUnwrap(sample(csv, at: 1))))
+        XCTAssertNil(last.sustainedRates(since: first, via: try XCTUnwrap(sample(csv, at: 5))))
+    }
 }

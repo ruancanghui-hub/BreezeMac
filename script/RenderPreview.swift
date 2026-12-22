@@ -11,20 +11,23 @@ private final class PreviewWindow: NSWindow {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         // Keep all external requests and repair commands out of the UI test.
-        let network = NetworkController { progress in
+        let example = PreviewTraffic()
+        let network = NetworkController(traffic: { example.rows() }, reviewTraffic: { [] },
+                                        boostLink: { example.link }) { progress in
             await progress(1)
             try await Task.sleep(for: .milliseconds(120))
-            let link = NetworkLinkSnapshot(status: .connected, interface: .wifi, supportsDNS: true, proxyEnabled: false)
+            if let delay = example.delay { return example.report(delay) }
+            let link = example.link
             let items = WebTarget.allCases.flatMap { target in
                 (0..<WebCheck.rounds).map { _ in WebReading(target: target, failure: .timeout) }
             }
             return NetworkAssessment(check: WebCheck(items), start: link, end: link)
         }
         let store = AppStore(network: network)
-        Task { await run(store) }
+        Task { await run(store, example: example) }
         app.run()
     }
-    static func run(_ store: AppStore) async {
+    private static func run(_ store: AppStore, example: PreviewTraffic) async {
         let out = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/preview")
         do {
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -71,6 +74,26 @@ private final class PreviewWindow: NSWindow {
                     precondition(store.network.current?.check.finding == .unreachable)
                     store.network.clear()
                     precondition(store.network.current == nil && store.network.previous == nil)
+                    example.delay = 640
+                    store.network.boost(.browsing, speed: store.speed)
+                    store.network.cancel()
+                    precondition(!store.network.busy && store.network.plan == nil)
+                    store.network.boost(.browsing, speed: store.speed)
+                    try await capture("boost-review-fixture")
+                    guard let plan = store.network.plan, let row = plan.rows?.first else { exit(7) }
+                    precondition(plan.canAct && AppTrafficProbe.reason(row, speed: store.speed) != nil)
+                    // Nothing appears in the confirmation re-read. No real app is a target.
+                    store.network.boost(.browsing, speed: store.speed, reviewing: plan.id, selected: [row.id])
+                    try await Task.sleep(for: .milliseconds(250))
+                    precondition(store.network.plan?.id == plan.id && !store.network.actionNotes.isEmpty)
+                    precondition(store.network.quitIDs.isEmpty && store.speed.session.reopenable.isEmpty)
+                    example.delay = 290
+                    store.network.boost(.browsing, speed: store.speed, reviewing: plan.id)
+                    try await capture("boost-compare-fixture")
+                    precondition(store.network.plan?.evidence == .improved && store.network.plan?.rows?.isEmpty == true)
+                    store.network.clear()
+                    example.delay = nil
+                    precondition(store.network.plan == nil)
                 }
                 if page == .protection {
                     store.inspector.tab = 1
@@ -164,5 +187,25 @@ private final class PreviewWindow: NSWindow {
             print("UI smoke passed")
         } catch { print("UI smoke failed", error); exit(5) }
         exit(0)
+    }
+}
+
+/// Offline, non-actionable examples used only by the smoke-test executable.
+@MainActor private final class PreviewTraffic {
+    var delay: Double?
+    let link = NetworkLinkSnapshot(status: .connected, interface: .wifi, supportsDNS: true, proxyEnabled: false)
+    func rows() -> [AppTrafficProbe.Row] {
+        let app = NSRunningApplication.current
+        let item = AppUsage(app: app, name: "测试任务（模拟）", cpu: nil, bytes: nil, launch: app.launchDate,
+                            canQuit: false, id: app.processIdentifier)
+        var rate = TrafficSample.Rate()
+        rate.sent = delay == 640 ? 980_000 : 400
+        return [.init(item: item, rate: rate, measured: .now)]
+    }
+    func report(_ delay: Double) -> NetworkAssessment {
+        let items = WebTarget.allCases.flatMap { target in
+            (0..<WebCheck.rounds).map { _ in WebReading(target: target, responseMS: delay) }
+        }
+        return NetworkAssessment(check: WebCheck(items), start: link, end: link)
     }
 }

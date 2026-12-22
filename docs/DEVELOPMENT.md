@@ -17,7 +17,7 @@ swift --version
 
 ## 从干净目录构建
 
-使用随附的 1.3.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
+使用随附的 1.4.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -59,12 +59,13 @@ swift test --disable-sandbox
 | [SpeedDiagnosisTests](../Tests/BreezeCoreTests/SpeedDiagnosisTests.swift) | 峰值与持续繁忙、压力读数、换页缺失和溢出 |
 | [LoadHistoryTests](../Tests/BreezeCoreTests/LoadHistoryTests.swift) | 异常时段归并、过期清理、时钟跳变与计数重置 |
 | [TabPlanTests](../Tests/BreezeCoreTests/TabPlanTests.swift) | 暂存资格、原件保留、标签切换和重排 |
+| [NetworkBoostTests](../Tests/BreezeCoreTests/NetworkBoostTests.swift) | 场景阈值、测速换算和过期、退出条件、按站点验证变化 |
 | [NetworkLinkTests](../Tests/BreezeCoreTests/NetworkLinkTests.swift) | 无线信号、噪声、计费网络、断网及缺失读数 |
 | [WebCheckTests](../Tests/BreezeCoreTests/WebCheckTests.swift) | 网页计时、取消、代理、路径变化和 DNS 刷新条件 |
 | [TrafficSampleTests](../Tests/BreezeCoreTests/TrafficSampleTests.swift) | 流量解析、进程与子进程归属、计数器减少 |
 | [LoadedQualityTests](../Tests/BreezeCoreTests/LoadedQualityTests.swift) | 满载结果解析、单位换算、本地测试子进程超时与取消 |
 
-1.3.0 的 66 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
+1.4.0 的 76 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
 
 完整的桌面验收还需要在正常登录的 Mac 上检查启动及权限交互。可以先在个人目录创建测试文件夹，放入两个内容相同的临时文件，通过「文件整理 → 重复文件」检查原件锁定。只对自己新建的副本测试放回流程，避免用工作资料做删除测试。浏览器、邮件授权、商店更新及管理员维护需要分别验证。
 
@@ -81,6 +82,9 @@ swift test --disable-sandbox
 
 ## 网络调优的验证范围
 
+- 智能提速使用三组 nettop 进程级收发计数，按子进程分别取两个时间段各方向的较低速率，再按应用合并。身份、归属或计数器发生异常时忽略该样本。筛选阈值见 [NetworkBoost.swift](../Sources/BreezeCore/NetworkBoost.swift)。在 10 分钟内可用同类连接的满载测速数据校准，无法证明期间一直连接同一路由器。
+- 预览脚本使用只读进程和模拟结果验证取消、确认时传输已结束、手动复测和结果清除。应用退出仅以本次请求确认退出的进程为准，每条重开记录仅关联一次退出事件。设备实测请先保存工作，并使用无重要任务的测试应用。
+- 复测时逐站比较三次耗时中位数。要求两个站点变化均超过 25 ms、基线的 10% 和前后两组绝对偏差中位数之和。混合代理、失败请求或不可比的路径不提供改善结论。结果仅描述当时样本。
 - WebProbe 仅请求两个固定 HTTPS 站点。每轮并行、各轮串行。会话不缓存响应、不保存 Cookie 或认证信息，禁止跟随重定向。系统的 DNS 缓存和代理继续生效。每个请求受 6 秒资源超时限制。
 - WebCheck 汇总成功样本的中位数，NetworkAssessment 结合首尾两次本机路径信息生成建议。网页耗时与 RSSI 等提示阈值为应用内的经验规则，不能单独定位故障。只有两站各出现至少两次解析错误、结果不超过 3 分钟、路径稳定、DNS 支持已确认、无代理且未观察到弱信号，网络页才允许发起管理员授权。刷新只复用已有固定维护命令。
 - 测试覆盖配对采样、中断、缺失读数、站点错误、连接类型变化、代理、进程身份与计数器重置、测速结果解析、子进程超时。单元测试不访问外网。界面预览不会启动大流量传输。
