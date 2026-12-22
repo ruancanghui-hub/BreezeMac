@@ -194,7 +194,7 @@ enum Maintenance: String, Identifiable, CaseIterable, Sendable {
         process.waitUntilExit()
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard process.terminationStatus == 0 else {
-            if text.contains("(-128)") { return Result(message: "已取消授权。") }
+            if text.contains("(-128)") { return Result(message: "已取消授权。", error: true) }
             let hint = self == .snapshots ? "无法读取本地快照" : "任务未完成"
             return Result(message: text.isEmpty ? hint : "\(hint) · \(text.suffix(240))", error: true)
         }

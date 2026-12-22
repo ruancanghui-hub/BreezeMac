@@ -1,9 +1,12 @@
 import AppKit
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-let colors = [NSColor(srgbRed: 0.21, green: 0.88, blue: 0.77, alpha: 1),
-              NSColor(srgbRed: 0.0, green: 0.53, blue: 0.54, alpha: 1),
-              NSColor(srgbRed: 0.02, green: 0.36, blue: 0.56, alpha: 1)]
+let colors = [NSColor(srgbRed: 0.20, green: 0.76, blue: 1, alpha: 1),
+              NSColor(srgbRed: 0.12, green: 0.36, blue: 0.94, alpha: 1),
+              NSColor(srgbRed: 0.28, green: 0.15, blue: 0.77, alpha: 1)]
+guard let feather = NSImage(contentsOfFile: "Artwork/Feather.png") else {
+    fatalError("Missing Feather.png")
+}
 for size in [16, 32, 128, 256, 512] {
     for scale in 1...2 {
         let side = size * scale
@@ -26,21 +29,13 @@ for size in [16, 32, 128, 256, 512] {
         path.lineWidth = 8
         path.stroke()
         context.saveGState()
-        context.setShadow(offset: CGSize(width: 0, height: -9), blur: 15, color: colors[2].withAlphaComponent(0.28).cgColor)
-        let breeze = NSBezierPath()
-        breeze.move(to: .init(x: 276, y: 610))
-        breeze.line(to: .init(x: 522, y: 610))
-        breeze.appendArc(withCenter: .init(x: 522, y: 692), radius: 82, startAngle: -90, endAngle: 167)
-        breeze.move(to: .init(x: 210, y: 483))
-        breeze.line(to: .init(x: 726, y: 483))
-        breeze.appendArc(withCenter: .init(x: 726, y: 562), radius: 79, startAngle: -90, endAngle: 101)
-        breeze.move(to: .init(x: 320, y: 356))
-        breeze.line(to: .init(x: 589, y: 356))
-        breeze.appendArc(withCenter: .init(x: 589, y: 295), radius: 61, startAngle: 90, endAngle: -120, clockwise: true)
-        breeze.lineWidth = 68
-        breeze.lineCapStyle = .round
-        NSColor.white.setStroke()
-        breeze.stroke()
+        path.addClip()
+        context.translateBy(x: 512, y: 522)
+        context.rotate(by: CGFloat.pi / 15)
+        context.setShadow(offset: CGSize(width: 0, height: -15), blur: 22, color: NSColor.systemIndigo.withAlphaComponent(0.38).cgColor)
+        graphics.imageInterpolation = .high
+        feather.draw(in: NSRect(x: -405, y: -270, width: 810, height: 540),
+                     from: .zero, operation: .sourceOver, fraction: 1.0)
         context.restoreGState()
         NSGraphicsContext.restoreGraphicsState()
         let name = "icon_\(size)x\(size)" + (scale == 1 ? "" : "@2x") + ".png"

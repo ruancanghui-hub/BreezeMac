@@ -4,6 +4,24 @@ import BreezeCore
 @main
 enum BreezeEntry {
     @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().first == "--network-check" {
+            Task.detached(priority: .utility) {
+                do {
+                    let report = try await NetworkController.check()
+                    func ms(_ number: Double?) -> String { number.map { String(format: "%.1f ms", $0) } ?? "—" }
+                    print("BreezeMac · 网页响应检测 · 仅请求 HTTPS 响应头")
+                    print(report.link.interface.rawValue, report.link.title)
+                    for target in WebTarget.allCases {
+                        let site = report.check.site(target)
+                        print(target.rawValue, "成功 \(site.successful)/\(site.readings.count)",
+                              "· 响应", ms(site.response), "· 解析", ms(site.lookup), "· 连接", ms(site.connection))
+                    }
+                    print(report.title, report.advice)
+                    exit(report.check.successful == report.check.readings.count ? 0 : 2)
+                } catch { fputs("网页检测已中断。\n", stderr); exit(1) }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.dropFirst().first == "--diagnose" {
             let done = DispatchSemaphore(value: 0)
             Task.detached(priority: .utility) {
@@ -91,7 +109,7 @@ struct BreezeMacApp: App {
                 Divider()
                 ForEach(Array(Page.allCases.enumerated()), id: \.offset) { i, page in
                     Button(page.rawValue) { store.page = page }
-                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))))
+                        .keyboardShortcut(KeyEquivalent(Character(String((i + 1) % 10))))
                 }
             }
         }
@@ -109,47 +127,5 @@ private struct StatusIcon: View {
     @AppStorage("pressureIcon") private var alerts = true
     var body: some View {
         Label("BreezeMac", systemImage: alerts ? (monitor.alertSymbol ?? "wind") : "wind")
-    }
-}
-
-private struct MonitorMenu: View {
-    @AppStorage("pressureIcon") private var alerts = true
-    @ObservedObject var store: AppStore
-    @ObservedObject var monitor: SystemMonitor
-    @Environment(\.openWindow) var open
-    func navigate(_ page: Page) {
-        store.page = page
-        open(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Image(systemName: "wind").foregroundStyle(Color.breeze)
-                Text("BreezeMac").font(.headline)
-                Spacer()
-                Button("退出") { NSApp.terminate(nil) }.buttonStyle(.plain).disabled(store.moving)
-            }
-            Divider()
-            metric("CPU", monitor.cpuReady ? Units.percent(monitor.cpu) : "—", monitor.cpu, .breeze)
-            metric("内存", monitor.memoryReady ? memorySize(monitor.memoryUsed) : "—", monitor.memoryPercent, .iris)
-            metric("磁盘", monitor.diskTotal > 0 ? "剩余 " + Units.bytes(monitor.diskFree) : "—", monitor.diskPercent, .ocean)
-            Text(monitor.advice).foregroundStyle(Color.subtle).font(.callout)
-            Toggle("高负载时切换菜单栏图标", isOn: $alerts).font(.caption)
-            HStack {
-                Button("智能提速") { store.diagnose(); navigate(.performance) }.buttonStyle(SoftButtonStyle())
-                Spacer()
-                Button(store.active == nil ? "智能体检" : "查看进度") {
-                    navigate(store.active?.page ?? .home)
-                    if !store.busy { store.start(.smart) }
-                }.buttonStyle(AccentButtonStyle())
-            }
-        }.padding(18).frame(width: 290)
-    }
-    func metric(_ title: String, _ value: String, _ ratio: Double, _ color: Color) -> some View {
-        VStack(spacing: 6) {
-            HStack { Text(title); Spacer(); Text(value).monospacedDigit() }
-            ProgressView(value: min(100, max(0, ratio)), total: 100).tint(color)
-        }
     }
 }

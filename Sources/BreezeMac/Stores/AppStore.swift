@@ -31,8 +31,10 @@ import BreezeCore
     }
     let monitor: SystemMonitor
     let speed: SpeedController
+    let network: NetworkController
 
-    init() {
+    init(network: NetworkController? = nil) {
+        self.network = network ?? NetworkController()
         let monitor = SystemMonitor()
         self.monitor = monitor
         self.speed = SpeedController(monitor: monitor)

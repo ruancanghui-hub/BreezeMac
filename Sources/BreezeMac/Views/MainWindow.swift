@@ -3,19 +3,37 @@ import BreezeCore
 
 struct MainWindow: View {
     @ObservedObject var store: AppStore
+    @State private var sidebarVisible = true
+    @State private var showingSearch = false
+    @State private var history: [Page] = []
+    @State private var next: [Page] = []
+    @State private var traveling = false
+    @Environment(\.accessibilityReduceMotion) private var still
+
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar(store: store)
-            Rectangle().fill(Color.hair.opacity(0.8)).frame(width: 1)
+            if sidebarVisible {
+                Sidebar(store: store, toggle: toggle)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
             VStack(spacing: 0) {
-                header
+                header.zIndex(1)
                 GeometryReader { frame in
-                    content.frame(width: frame.size.width, height: frame.size.height).id(store.page)
+                    content.frame(width: min(frame.size.width, 1240), height: frame.size.height)
+                        .frame(maxWidth: .infinity)
+                        .id(store.page)
                 }
-            }.background(Color.canvas)
+            }
         }
         .foregroundStyle(Color.ink)
+        .background { BreezeBackdrop(home: store.page == .home) }
         .ignoresSafeArea()
+        .onChange(of: store.page) { old, _ in
+            if traveling { traveling = false; return }
+            history.append(old)
+            if history.count > 40 { history.removeFirst() }
+            next.removeAll()
+        }
         .sheet(item: $store.reviewPlan) { plan in MoveReview(plan: plan, store: store) }
         .sheet(isPresented: $store.browserSheet) { BrowserCareView().tint(.breeze) }
         .sheet(isPresented: $store.mailSheet) { MailCareView().tint(.breeze) }
@@ -32,30 +50,59 @@ struct MainWindow: View {
         }
     }
 
-    var header: some View {
-        HStack(spacing: 14) {
-            Text(store.page.rawValue).font(.system(size: 23, weight: .bold))
-            if store.page == .home && store.checkDate == nil, let date = store.latest {
-                Text("上次体检 " + date.formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(Color.subtle)
+    private func toggle() {
+        withAnimation(still ? nil : .snappy(duration: 0.25)) { sidebarVisible.toggle() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            if !sidebarVisible {
+                SidebarSwitch(toggle: toggle).padding(.leading, 67)
             }
-            Spacer()
+            HStack(spacing: 0) {
+                Button {
+                    guard let page = history.popLast() else { return }
+                    traveling = true
+                    next.append(store.page)
+                    store.page = page
+                } label: { ToolbarGlyph("chevron.left", width: 32) }
+                .keyboardShortcut("[", modifiers: .command)
+                .accessibilityLabel("返回").help("返回 (⌘[)").disabled(history.isEmpty)
+                Button {
+                    guard let page = next.popLast() else { return }
+                    traveling = true
+                    history.append(store.page)
+                    store.page = page
+                } label: { ToolbarGlyph("chevron.right", width: 32) }
+                .keyboardShortcut("]", modifiers: .command)
+                .accessibilityLabel("前进").help("前进 (⌘])").disabled(next.isEmpty)
+            }
+            .padding(.horizontal, 3).controlSurface(Capsule())
+            if store.page != .home {
+                Text(store.page.rawValue).font(.system(size: 18, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            Spacer(minLength: 8)
             if store.moving {
                 ProgressView().controlSize(.small)
                 Text("正在核对并移动…").font(.callout)
             } else if let operation = store.active, operation.page != store.page {
                 Button("返回扫描进度") { store.page = operation.page }.buttonStyle(SoftButtonStyle())
-            } else if store.page == .home {
-                Label("本地体检", systemImage: "lock.shield").foregroundStyle(Color.subtle).font(.system(size: 13))
-                    .help("体检在本机执行，不上传文件。")
-            } else if store.page == .tools {
-                Text("按需使用").font(.callout).foregroundStyle(Color.subtle)
             }
-            SettingsLink {
-                Image(systemName: "slider.horizontal.3").font(.system(size: 16, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .background(Color.panel, in: .circle).overlay(Circle().strokeBorder(Color.hair, lineWidth: 0.8))
-            }.buttonStyle(.plain).help("扫描设置与排除项")
-        }.padding(.horizontal, 30).frame(height: 80)
+            HStack(spacing: 1) {
+                Button { showingSearch.toggle() } label: { ToolbarGlyph("magnifyingglass") }
+                    .accessibilityLabel("搜索功能").help("搜索功能 (⌘K)")
+                    .keyboardShortcut("k", modifiers: .command)
+                    .popover(isPresented: $showingSearch, arrowEdge: .bottom) {
+                        FeatureSearch(store: store) { showingSearch = false }
+                    }
+                SettingsLink { ToolbarGlyph("gearshape") }
+                    .accessibilityLabel("设置").help("扫描设置与排除项 (⌘,)")
+            }.padding(.horizontal, 3).controlSurface(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 30).frame(height: 68)
+        .background(WindowDragArea())
     }
 
     @ViewBuilder var content: some View {
@@ -63,6 +110,7 @@ struct MainWindow: View {
         case .home: Dashboard(store: store, monitor: store.monitor, inspector: store.inspector, inventory: store.inventory)
         case .cleanup: CleaningPage(store: store)
         case .performance: PerformanceView(store: store, monitor: store.monitor)
+        case .network: NetworkPage(model: store.network, speed: store.speed)
         case .protection: ProtectionView(store: store)
         case .apps: ApplicationsView(store: store)
         case .files: FilePage(store: store)
@@ -73,68 +121,194 @@ struct MainWindow: View {
     }
 }
 
+
+private struct WindowDragArea: NSViewRepresentable {
+    final class Area: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> NSView { Area() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private struct SidebarSwitch: View {
+    let toggle: () -> Void
+    var body: some View {
+        Button(action: toggle) { ToolbarGlyph("sidebar.left") }
+            .buttonStyle(.plain)
+            .keyboardShortcut("s", modifiers: [.command, .control])
+            .accessibilityLabel("显示或隐藏侧栏").help("显示或隐藏侧栏 (⌃⌘S)")
+    }
+}
+
+private struct ToolbarGlyph: View {
+    let name: String
+    var width: CGFloat
+    @State private var hovered = false
+    @Environment(\.isEnabled) private var enabled
+    init(_ name: String, width: CGFloat = 36) { self.name = name; self.width = width }
+
+    var body: some View {
+        Image(systemName: name).font(.system(size: 15, weight: .medium))
+            .foregroundStyle(Color.ink.opacity(enabled ? 0.83 : 0.35))
+            .frame(width: width, height: 35)
+            .background(hovered && enabled ? Color.ink.opacity(0.065) : .clear, in: Circle().inset(by: 2))
+            .contentShape(Rectangle()).onHover { hovered = $0 }
+    }
+}
+
+struct BreezeBackdrop: View {
+    var home: Bool
+    var body: some View {
+        GeometryReader { geometry in
+            let length = min(geometry.size.width, 1400)
+            ZStack {
+                Color.canvas
+                if home {
+                    RadialGradient(colors: [.adaptive(0xDBF3FF, 0x163A51), .clear],
+                                   center: .init(x: 0.58, y: 0.15), startRadius: 0, endRadius: length * 0.44)
+                    RadialGradient(colors: [.adaptive(0xDBDEFF, 0x31325C), .clear],
+                                   center: .init(x: 0.91, y: 0.1), startRadius: 0, endRadius: length * 0.41)
+                    RadialGradient(colors: [.adaptive(0xE9F2FF, 0x19263B), .clear],
+                                   center: .init(x: 0.22, y: 0), startRadius: 0, endRadius: length * 0.48)
+                }
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 private struct Sidebar: View {
     @ObservedObject var store: AppStore
+    let toggle: () -> Void
     @State private var hovered: Page?
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Namespace private var focus
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Spacer()
+                SidebarSwitch(toggle: toggle)
+            }.frame(height: 48).background(WindowDragArea())
             HStack(spacing: 9) {
-                BrandIcon().frame(width: 34, height: 34)
-                Text("BreezeMac").font(.system(size: 20, weight: .bold, design: .rounded))
-            }.padding(.leading, 9).padding(.top, 49).padding(.bottom, 23)
-            ForEach(Page.allCases) { page in
-                if page == .map {
-                    Rectangle().fill(Color.hair).frame(height: 1).padding(.horizontal, 11).padding(.vertical, 14)
-                }
-                let selected = store.page == page
-                Button {
-                    store.page = page
-                } label: {
-                    HStack(spacing: 13) {
-                        Image(systemName: page.symbol).font(.system(size: 16, weight: .medium)).frame(width: 22)
-                        Text(page.rawValue).font(.system(size: 14, weight: selected ? .semibold : .medium))
-                        Spacer()
-                        if store.active?.page == page { ProgressView().controlSize(.small) }
-                    }.foregroundStyle(selected ? Color.breeze : Color.ink.opacity(0.83))
-                        .padding(.horizontal, 14).frame(height: 41)
-                        .background(selected ? Color.tide : hovered == page ? Color.subtle.opacity(0.08) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 11))
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .onHover { inside in hovered = inside ? page : nil }
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+                BrandIcon().frame(width: 32, height: 32)
+                Text("BreezeMac").font(.system(size: 19, weight: .bold, design: .rounded))
+            }.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 20)
+            row(.home)
+            section("管理", pages: [.cleanup, .protection, .performance, .network, .apps, .files])
+            section("更多", pages: [.map, .tools, .history])
+            Spacer(minLength: 14)
+            DriveStatus(monitor: store.monitor) { store.page = .map }
+        }
+        .padding(.horizontal, 12).padding(.bottom, 18)
+        .frame(width: 209).frame(maxHeight: .infinity)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)
+            if opaque { shape.fill(Color.panel) }
+            else if #available(macOS 26, *) {
+                shape.fill(Color.panel.opacity(0.53))
+                    .glassEffect(.regular, in: shape)
+                    .overlay(shape.strokeBorder(Color.surfaceLine, lineWidth: 0.65))
+                    .shadow(color: Color.black.opacity(0.035), radius: 8, y: 3)
+            } else {
+                shape.fill(.regularMaterial)
+                    .overlay(shape.strokeBorder(Color.surfaceLine, lineWidth: 0.6))
             }
-            Spacer(minLength: 15)
-            DriveCard(monitor: store.monitor) { store.page = .map }
-        }.padding(.horizontal, 16).padding(.bottom, 22)
-            .frame(width: 208).background(Color.panel)
+        }
+        .padding([.leading, .vertical], 10)
     }
+
+    private func section(_ label: String, pages: [Page]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.subtle).padding(.leading, 12).padding(.bottom, 5)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(pages) { page in row(page) }
+        }.padding(.top, 15)
+    }
+
+    private func row(_ page: Page) -> some View {
+        let selected = store.page == page
+        return Button { store.page = page } label: {
+            HStack(spacing: 10) {
+                Image(systemName: page.symbol).font(.system(size: 15, weight: .medium))
+                    .frame(width: 21).foregroundStyle(selected ? Color.breeze : Color.ink.opacity(0.75))
+                Text(page.rawValue).font(.system(size: 14, weight: selected ? .semibold : .regular))
+                Spacer()
+                if store.active?.page == page { ProgressView().controlSize(.small) }
+            }.foregroundStyle(selected ? Color.breeze : Color.ink)
+                .padding(.horizontal, 12).frame(height: 35)
+                .background {
+                    if selected {
+                        Capsule().fill(Color.breeze.opacity(0.13)).matchedGeometryEffect(id: "selected", in: focus)
+                    } else if hovered == page {
+                        Capsule().fill(Color.ink.opacity(0.055))
+                    }
+                }
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .onHover { inside in hovered = inside ? page : nil }
+            .animation(still ? nil : .easeInOut(duration: 0.17), value: selected)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+enum FeatherArtwork {
+    static let picture: NSImage? = {
+        if let url = Bundle.main.url(forResource: "Feather", withExtension: "png") { return NSImage(contentsOf: url) }
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
+        return NSImage(contentsOf: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Artwork/Feather.png"))
+    }()
 }
 
 struct BrandIcon: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(LinearGradient(colors: [Color(red: 0.20, green: 0.84, blue: 0.76), Color(red: 0.0, green: 0.52, blue: 0.53), Color(red: 0.04, green: 0.40, blue: 0.57)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay(Image(systemName: "wind").font(.system(size: 20, weight: .bold)).foregroundStyle(.white))
-            .shadow(color: Color.breeze.opacity(0.22), radius: 4, y: 3)
+        GeometryReader { proxy in
+            let size = proxy.size.width
+            let shape = RoundedRectangle(cornerRadius: size * 0.245, style: .continuous)
+            ZStack {
+                shape.fill(LinearGradient(colors: [Color(red: 0.20, green: 0.76, blue: 1),
+                                                   Color(red: 0.12, green: 0.36, blue: 0.94),
+                                                   Color(red: 0.28, green: 0.15, blue: 0.77)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                if let image = FeatherArtwork.picture {
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: size * 0.86)
+                        .rotationEffect(.degrees(-12))
+                } else {
+                    Image(systemName: "wind").foregroundStyle(.white)
+                }
+            }.frame(width: size, height: size)
+                .overlay(shape.strokeBorder(.white.opacity(0.34), lineWidth: 1))
+                .shadow(color: .blue.opacity(0.19), radius: 3, y: 2)
+        }.accessibilityHidden(true)
     }
 }
 
-private struct DriveCard: View {
+private struct DriveStatus: View {
     @ObservedObject var monitor: SystemMonitor
     let open: () -> Void
     var body: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 9) {
-                Label("启动磁盘", systemImage: "internaldrive").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 7) {
+                    Image(systemName: "internaldrive.fill").symbolRenderingMode(.hierarchical)
+                    Text("启动磁盘").fontWeight(.medium)
+                    Spacer()
+                    if monitor.diskTotal > 0 {
+                        Text(Units.percent(monitor.diskPercent)).foregroundStyle(Color.subtle).monospacedDigit()
+                    }
+                }.font(.system(size: 13))
                 GeometryReader { rect in
-                    Capsule().fill(Color.hair).overlay(alignment: .leading) {
-                        Capsule().fill(Color.breeze).frame(width: rect.size.width * min(1, max(0, monitor.diskPercent / 100)))
+                    Capsule().fill(Color.ink.opacity(0.09)).overlay(alignment: .leading) {
+                        Capsule().fill(Color.breeze)
+                            .frame(width: rect.size.width * min(1, max(0, monitor.diskPercent / 100)))
                     }
                 }.frame(height: 5)
-                Text(monitor.diskTotal > 0 ? "\(Units.bytes(monitor.diskFree)) 可用" : "正在读取容量")
+                Text(monitor.diskTotal > 0 ? "可用 " + Units.bytes(monitor.diskFree) : "正在读取容量")
                     .font(.system(size: 12)).foregroundStyle(Color.subtle)
-            }.padding(13).background(Color.canvas, in: RoundedRectangle(cornerRadius: 13))
-        }.buttonStyle(.plain).help("分析文件夹占用")
+            }.padding(.horizontal, 11).padding(.vertical, 5).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("查看空间透视")
     }
 }

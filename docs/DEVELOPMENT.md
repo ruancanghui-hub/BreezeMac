@@ -17,7 +17,7 @@ swift --version
 
 ## 从干净目录构建
 
-使用随附的 1.1.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
+使用随附的 1.3.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -27,7 +27,7 @@ codesign --verify --deep --strict --verbose=2 dist/BreezeMac.app
 open dist/BreezeMac.app
 ```
 
-默认构建当前 Mac 架构的二进制。打包脚本会将 [Info.plist](../Artwork/Info.plist)、配图和由 [Icon.swift](../script/Icon.swift) 生成的图标装入应用包，再使用本地临时签名。签名校验用于核对包的完整性，当前版本未经 Developer ID 签名和 Apple 公证。
+默认构建当前 Mac 架构的二进制。打包脚本会将 [Info.plist](../Artwork/Info.plist)、[羽毛主视觉](../Artwork/Feather.png) 和由 [Icon.swift](../script/Icon.swift) 生成的图标装入应用包，再使用本地临时签名。签名校验用于核对包的完整性，当前版本未经 Developer ID 签名和 Apple 公证。
 
 | 在仓库根目录运行 | 结果 |
 | --- | --- |
@@ -37,6 +37,7 @@ open dist/BreezeMac.app
 | `./script/build_and_run.sh --verify` | 打开发布版后检查进程，需可用的桌面会话 |
 | `./script/preview.sh` | 将独立渲染的界面保存到 `.build/preview/` |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --diagnose` | 只读采样三段整机负载，不访问应用列表或发送 Apple 事件 |
+| `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --network-check` | 向 Apple 与 Microsoft 发起 3 轮 HTTPS HEAD，输出只读摘要。返回码 0 表示全部成功，2 表示请求未全部成功，1 表示被中断。不会发起满载测速或维护操作 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --audit` | 在终端执行只读快速扫描并输出汇总 |
 
 开发时可在 Xcode 打开 [Package.swift](../Package.swift)。需要验证应用图标、配图、权限说明和 Apple 事件时，请用打包脚本生成的应用包。
@@ -58,10 +59,18 @@ swift test --disable-sandbox
 | [SpeedDiagnosisTests](../Tests/BreezeCoreTests/SpeedDiagnosisTests.swift) | 峰值与持续繁忙、压力读数、换页缺失和溢出 |
 | [LoadHistoryTests](../Tests/BreezeCoreTests/LoadHistoryTests.swift) | 异常时段归并、过期清理、时钟跳变与计数重置 |
 | [TabPlanTests](../Tests/BreezeCoreTests/TabPlanTests.swift) | 暂存资格、原件保留、标签切换和重排 |
+| [NetworkLinkTests](../Tests/BreezeCoreTests/NetworkLinkTests.swift) | 无线信号、噪声、计费网络、断网及缺失读数 |
+| [WebCheckTests](../Tests/BreezeCoreTests/WebCheckTests.swift) | 网页计时、取消、代理、路径变化和 DNS 刷新条件 |
+| [TrafficSampleTests](../Tests/BreezeCoreTests/TrafficSampleTests.swift) | 流量解析、进程与子进程归属、计数器减少 |
+| [LoadedQualityTests](../Tests/BreezeCoreTests/LoadedQualityTests.swift) | 满载结果解析、单位换算、本地测试子进程超时与取消 |
 
-1.1.0 的 42 项测试在本地通过。独立界面检查覆盖九个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
+1.3.0 的 66 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
 
 完整的桌面验收还需要在正常登录的 Mac 上检查启动及权限交互。可以先在个人目录创建测试文件夹，放入两个内容相同的临时文件，通过「文件整理 → 重复文件」检查原件锁定。只对自己新建的副本测试放回流程，避免用工作资料做删除测试。浏览器、邮件授权、商店更新及管理员维护需要分别验证。
+
+## 界面检查
+
+从项目根目录运行 `./script/preview.sh` 可用独立的 NSHostingView 渲染浅色、深色和较窄窗口。检查 `.build/preview` 目录。窗口以无边框方式离屏渲染，真实窗口的系统按钮和玻璃折射效果需在登录桌面后查看。新增快捷键包括 ⌘K、⌃⌘S、⌘[ 与 ⌘]，使用时还应检查弹出搜索、列表焦点及键盘导航。
 
 ## 性能功能的验证范围
 
@@ -70,6 +79,13 @@ swift test --disable-sandbox
 - 预览脚本会运行只读检测、取消并再次采样，不会主动退出应用、访问浏览器或改动系统配置。隔离运行时可能无法枚举桌面应用、取得压力值或接收焦点通知。
 - 在正常桌面会话做交互验证时，使用无工作文稿的测试应用，先核对最近使用保护，再等待 15 秒检查选择、退出、实际退出状态和重开。Chrome 测试用独立的普通窗口和无敏感信息的网页。分别验证当前页保护、暂存、重开、关闭原窗口和拒绝自动化权限。
 
+## 网络调优的验证范围
+
+- WebProbe 仅请求两个固定 HTTPS 站点。每轮并行、各轮串行。会话不缓存响应、不保存 Cookie 或认证信息，禁止跟随重定向。系统的 DNS 缓存和代理继续生效。每个请求受 6 秒资源超时限制。
+- WebCheck 汇总成功样本的中位数，NetworkAssessment 结合首尾两次本机路径信息生成建议。网页耗时与 RSSI 等提示阈值为应用内的经验规则，不能单独定位故障。只有两站各出现至少两次解析错误、结果不超过 3 分钟、路径稳定、DNS 支持已确认、无代理且未观察到弱信号，网络页才允许发起管理员授权。刷新只复用已有固定维护命令。
+- 测试覆盖配对采样、中断、缺失读数、站点错误、连接类型变化、代理、进程身份与计数器重置、测速结果解析、子进程超时。单元测试不访问外网。界面预览不会启动大流量传输。
+- 在真实桌面分别验证 Wi-Fi、网线、受限网络、代理和断开网络。改变单个条件后复测，确认不显示虚假提速。验证取消测试、正常退出、拒绝授权与页面切换。经确认才能在非计费网络上验证满载实测。
+
 ## 工程导航
 
 | 位置 | 职责 |
@@ -77,6 +93,7 @@ swift test --disable-sandbox
 | [Sources/BreezeCore](../Sources/BreezeCore) | 只读扫描、候选项、文件身份验证与废纸篓恢复 |
 | [AppStore.swift](../Sources/BreezeMac/Stores/AppStore.swift) | 扫描调度、取消、排除路径、操作复核、历史记录 |
 | [Views](../Sources/BreezeMac/Views) | 主窗口、体检首页、清理和文件列表、空间图、设置 |
+| [Network](../Sources/BreezeMac/Network) | 网络路径、Wi-Fi 指标、网页响应、占网应用及满载测速 |
 | [Performance](../Sources/BreezeMac/Performance) | 系统采样、应用占用、基线比较和维护任务 |
 | [Applications](../Sources/BreezeMac/Applications) | 应用枚举、关联文件和更新来源 |
 | [Protection](../Sources/BreezeMac/Protection) | 签名、启动项、隐私痕迹和可选本机病毒库 |

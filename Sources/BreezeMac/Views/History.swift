@@ -9,31 +9,43 @@ struct MoveReview: View {
     private var size: Int64 { restore ? plan.restoring.reduce(0) { $0 + $1.bytes } : plan.items.total }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        VStack(alignment: .leading, spacing: 17) {
             HStack(spacing: 14) {
                 SymbolTile(symbol: restore ? "arrow.uturn.backward" : "trash", color: restore ? .breeze : .coral, side: 46)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(restore ? "放回原位置？" : "移入废纸篓？").font(.system(size: 20, weight: .bold))
-                    Text("共 \(count) 项 · \(Units.bytes(size))").foregroundStyle(Color.subtle)
+                    Text(restore ? "放回原位置？" : "移入废纸篓？").font(.system(size: 19, weight: .semibold))
+                    Text("共 \(count) 项 · \(Units.bytes(size))").foregroundStyle(Color.subtle).monospacedDigit()
                 }
             }
-            Text(description).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            Text(description).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if restore {
-                        ForEach(plan.restoring) { item in line(item.original, item.bytes, "放回原位置") }
+                        ForEach(plan.restoring) { item in
+                            if item.id != plan.restoring.first?.id { Divider() }
+                            line(item.original, item.bytes, "放回原位置")
+                        }
                     } else {
-                        ForEach(plan.items) { item in line(item.url, item.bytes, item.detail) }
+                        ForEach(plan.items) { item in
+                            if item.id != plan.items.first?.id { Divider() }
+                            line(item.url, item.bytes, item.detail)
+                        }
                     }
                 }.padding(.horizontal, 14)
-            }.frame(height: min(272, CGFloat(count * 74 + 10))).background(Color.canvas, in: RoundedRectangle(cornerRadius: 12))
-            HStack {
+            }
+            .frame(height: min(272, CGFloat(count * 76 + 2)))
+            .background(Color.ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            HStack(spacing: 10) {
                 Spacer()
                 Button("取消") { store.reviewPlan = nil }.keyboardShortcut(.cancelAction).buttonStyle(SoftButtonStyle())
-                Button(restore ? "确认放回" : "确认移入废纸篓") { store.apply(plan) }
-                    .buttonStyle(AccentButtonStyle()).disabled(store.busy)
+                if restore {
+                    Button("确认放回") { store.apply(plan) }.buttonStyle(AccentButtonStyle()).disabled(store.busy)
+                } else {
+                    Button("确认移入废纸篓", role: .destructive) { store.apply(plan) }
+                        .buttonStyle(.borderedProminent).tint(.red).controlSize(.large).disabled(store.busy)
+                }
             }
-        }.padding(24).frame(width: 590).foregroundStyle(Color.ink).background(Color.panel)
+        }.padding(26).frame(width: 590).foregroundStyle(Color.ink)
     }
 
     private var description: String {
@@ -49,19 +61,21 @@ struct MoveReview: View {
         return detail
     }
 
-    func line(_ url: URL, _ bytes: Int64, _ note: String) -> some View {
-        HStack {
+    private func line(_ url: URL, _ bytes: Int64, _ note: String) -> some View {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(url.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
-                Text(Units.compact(url)).font(.caption).lineLimit(1).truncationMode(.middle)
+                Text(Units.compact(url)).font(.callout).lineLimit(1).truncationMode(.middle).foregroundStyle(Color.subtle)
                 Text(note).font(.caption).lineLimit(1).foregroundStyle(Color.subtle)
             }.help(url.path)
             Spacer()
-            Text(Units.bytes(bytes)).monospacedDigit()
+            Text(Units.bytes(bytes)).monospacedDigit().fixedSize()
             if !restore {
-                Button { Finder.show(url) } label: { Image(systemName: "magnifyingglass") }.buttonStyle(.plain)
+                Button { Finder.show(url) } label: {
+                    Image(systemName: "magnifyingglass").frame(width: 24, height: 24).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("在访达中显示").accessibilityLabel("在访达中显示")
             }
-        }.frame(height: 73)
+        }.frame(height: 75)
     }
 }
 
@@ -69,51 +83,91 @@ struct HistoryPage: View {
     @ObservedObject var store: AppStore
     @State private var picked: Set<UUID> = []
     @State private var query = ""
+
     var body: some View {
         let entries = store.records.filter { query.isEmpty || $0.original.path.localizedCaseInsensitiveContains(query) }
         let chosen = entries.filter { !$0.restored && picked.contains($0.id) }
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("移入废纸篓与恢复").font(.headline)
-                    Text("历史记录保存在本机。若已清倒、原目录变化或权限不足，可能无法放回。").foregroundStyle(Color.subtle).font(.callout)
-                }
-                Spacer()
-                Button("打开废纸篓") { Finder.trash() }.buttonStyle(SoftButtonStyle())
-            }.panelStyle()
+        VStack(alignment: .leading, spacing: 18) {
             if store.records.isEmpty {
-                ContentUnavailableView("暂无清理记录", systemImage: "clock.arrow.circlepath", description: Text("从 BreezeMac 移入废纸篓的项目会显示在这里。"))
+                VStack(spacing: 12) {
+                    ZStack {
+                        Circle().fill(Color.breeze.opacity(0.08))
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 40, weight: .medium)).foregroundStyle(Color.breeze)
+                    }.frame(width: 88, height: 88).accessibilityHidden(true)
+                    Text("暂无清理记录").font(.system(size: 20, weight: .semibold)).padding(.top, 5)
+                    Text("从 BreezeMac 移入废纸篓的项目会显示在这里。")
+                        .foregroundStyle(Color.subtle)
+                    HStack(spacing: 12) {
+                        openTrash
+                        Button("前往系统清理") { store.page = .cleanup }.buttonStyle(AccentButtonStyle())
+                    }.padding(.top, 8)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack {
-                    TextField("筛选文件名或路径", text: $query).textFieldStyle(.roundedBorder).frame(width: 230)
-                    Spacer()
-                    Button("放回选中项（\(chosen.count)）") { store.restore(chosen) }.buttonStyle(AccentButtonStyle())
-                        .disabled(chosen.isEmpty || store.busy)
-                }
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(entries) { record in
-                            HStack(spacing: 12) {
-                                Toggle("选择", isOn: Binding(get: { picked.contains(record.id) }, set: { selected in
-                                    if selected { picked.insert(record.id) } else { picked.remove(record.id) }
-                                })).labelsHidden().toggleStyle(.checkbox).disabled(record.restored)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(record.original.lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                                    Text(Units.compact(record.original)).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(Color.subtle)
-                                }.help(record.original.path)
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text(Units.bytes(record.bytes))
-                                    Text(record.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(Color.subtle)
+                ScanScopeBar(symbol: "clock.arrow.circlepath", color: .breeze, title: "移入废纸篓与恢复") {
+                    Text("共 \(store.records.count) 条记录，已放回 \(store.records.filter(\.restored).count) 项")
+                        .monospacedDigit()
+                } actions: { openTrash }
+                VStack(spacing: 0) {
+                    HStack {
+                        FileSearchField(placeholder: "筛选文件名或路径", text: $query).frame(width: 228)
+                        Spacer()
+                        Button("放回选中项（\(chosen.count)）") { store.restore(chosen) }
+                            .buttonStyle(AccentButtonStyle()).disabled(chosen.isEmpty || store.busy)
+                    }.padding(.horizontal, 16).padding(.vertical, 12)
+                    Divider()
+                    if entries.isEmpty {
+                        VStack(spacing: 13) {
+                            Image(systemName: "magnifyingglass").font(.system(size: 30)).foregroundStyle(Color.subtle)
+                            Text("没有符合搜索条件的记录").font(.headline)
+                            Button("清除搜索") { query = "" }.buttonStyle(SoftButtonStyle())
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(entries) { record in
+                                    if record.id != entries.first?.id { Divider().padding(.leading, 45) }
+                                    recordRow(record)
                                 }
-                                if record.restored { Text("已放回").foregroundStyle(Color.subtle).frame(width: 62) }
-                                else { Button("放回") { store.restore([record]) }.buttonStyle(SoftButtonStyle()).disabled(store.busy) }
-                            }.padding(14)
-                            Divider()
+                            }
                         }
                     }
-                }.panelStyle(padding: 0)
+                }.clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous)).panelStyle(padding: 0)
             }
-        }.padding(.horizontal, 30).padding(.bottom, 22).task { await store.loadHistory() }
+            ScanNote(text: "历史记录保存在本机。若已清倒废纸篓、原目录变化或权限不足，可能无法放回。")
+        }
+        .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 20)
+        .task { await store.loadHistory() }
+        .onChange(of: query) { _, _ in picked.removeAll() }
+    }
+
+    private var openTrash: some View {
+        Button("打开废纸篓") { Finder.trash() }.buttonStyle(SoftButtonStyle())
+    }
+
+    private func recordRow(_ record: TrashRecord) -> some View {
+        HStack(spacing: 12) {
+            Toggle(record.original.lastPathComponent, isOn: Binding(get: {
+                !record.restored && picked.contains(record.id)
+            }, set: { selected in
+                if selected { picked.insert(record.id) } else { picked.remove(record.id) }
+            })).labelsHidden().toggleStyle(.checkbox).disabled(record.restored)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(record.original.lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(Units.compact(record.original)).lineLimit(1).truncationMode(.middle)
+                    .font(.callout).foregroundStyle(Color.subtle)
+            }.help(record.original.path)
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(Units.bytes(record.bytes)).monospacedDigit()
+                Text(record.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(Color.subtle)
+            }.fixedSize()
+            if record.restored { Text("已放回").foregroundStyle(Color.subtle).frame(width: 62) }
+            else {
+                Button("放回") { store.restore([record]) }
+                    .buttonStyle(SoftButtonStyle()).disabled(store.busy).frame(width: 62)
+            }
+        }.padding(.horizontal, 16).frame(height: 64)
+            .background(!record.restored && picked.contains(record.id) ? Color.breeze.opacity(0.07) : Color.clear)
     }
 }

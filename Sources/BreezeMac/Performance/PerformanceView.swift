@@ -14,14 +14,15 @@ struct PerformanceView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 PerformanceSummary(monitor: monitor)
                 HStack {
                     Picker("视图", selection: $store.performanceSection) {
                         ForEach(PerformanceSection.allCases, id: \.self) { section in
                             Text(section.rawValue).tag(section)
                         }
-                    }.pickerStyle(.segmented).frame(width: 395).labelsHidden()
+                    }.pickerStyle(.segmented).labelsHidden()
+                        .frame(maxWidth: 396).accessibilityLabel("性能视图")
                     Spacer()
                     switch store.performanceSection {
                     case .speed:
@@ -40,9 +41,8 @@ struct PerformanceView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.link)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.breeze)
                 switch store.performanceSection {
                 case .speed: SpeedPanel(speed: store.speed, session: store.speed.session, store: store)
                 case .apps: AppUsagePanel(speed: store.speed)
@@ -51,7 +51,7 @@ struct PerformanceView: View {
                 }
             }
             .padding(.horizontal, 30)
-            .padding(.top, 4)
+            .padding(.top, 8)
             .padding(.bottom, 30)
         }
         .alert("无法打开系统工具", isPresented: $failure) {
@@ -81,40 +81,44 @@ private struct PerformanceSummary: View {
     private var hot: Bool { monitor.sample.heat == .serious || monitor.sample.heat == .critical }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                MetricTile(name: "CPU", icon: "cpu", tint: hot ? .coral : .breeze,
-                           value: monitor.cpuReady ? Units.percent(monitor.cpu) : "—",
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                LiveMetric(name: "CPU", symbol: "cpu", color: hot ? .coral : .breeze,
+                           value: monitor.cpuReady ? monitor.cpu : nil,
                            caption: "\(ProcessInfo.processInfo.activeProcessorCount) 核心  ·  \(heat)",
                            history: monitor.cpuHistory)
-                MetricTile(name: "内存", icon: "memorychip", tint: .iris,
-                           value: monitor.memoryReady ? Units.percent(monitor.memoryPercent) : "—",
+                separator
+                LiveMetric(name: "内存", symbol: "memorychip", color: .iris,
+                           value: monitor.memoryReady ? monitor.memoryPercent : nil,
                            caption: monitor.memoryReady ?
-                              "\(memorySize(monitor.memoryUsed)) / \(memorySize(monitor.memoryTotal))" : "无法读取",
+                               "\(memorySize(monitor.memoryUsed)) / \(memorySize(monitor.memoryTotal))" : "无法读取",
                            history: monitor.memoryHistory)
-                MetricTile(name: "磁盘", icon: "internaldrive", tint: .ocean,
-                           value: monitor.diskTotal > 0 ? Units.percent(monitor.diskPercent) : "—",
+                separator
+                LiveMetric(name: "磁盘", symbol: "internaldrive", color: .mintLeaf,
+                           value: monitor.diskTotal > 0 ? monitor.diskPercent : nil,
                            caption: monitor.diskTotal > 0 ? "\(Units.bytes(monitor.diskFree)) 可用" : "无法读取",
                            history: monitor.diskHistory)
-            }
-            HStack(spacing: 8) {
-                Image(systemName: "waveform.path.ecg").font(.system(size: 16, weight: .medium))
-                Text(monitor.advice).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.ink)
-                Spacer(minLength: 4)
-                if let pressure = monitor.pressure { Text("压力\(pressure.rawValue)") }
-                if monitor.memoryReady { Text("压缩 \(memorySize(monitor.sample.compressed))") }
-                if let swap = monitor.sample.swap { Text("交换 \(memorySize(swap))") }
-                Divider().frame(height: 12)
+            }.padding(.vertical, 17)
+            Divider().padding(.horizontal, 20)
+            HStack(spacing: 12) {
+                Image(systemName: monitor.alertSymbol ?? "waveform.path.ecg")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(monitor.alertSymbol == nil ? Color.breeze : Color.coral)
+                Text(monitor.advice).font(.system(size: 13, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                HStack(spacing: 10) {
+                    if let pressure = monitor.pressure { Text("压力\(pressure.rawValue)") }
+                    if monitor.memoryReady { Text("压缩 \(memorySize(monitor.sample.compressed))") }
+                    if let swap = monitor.sample.swap { Text("交换 \(memorySize(swap))") }
+                }.monospacedDigit().foregroundStyle(Color.subtle).lineLimit(1).minimumScaleFactor(0.86)
                 Button(monitor.baseline == nil ? "记录当前值" : "重新记录") { monitor.captureBaseline() }
-                    .buttonStyle(.plain).fontWeight(.semibold)
+                    .buttonStyle(.link).fixedSize()
                     .disabled(monitor.recentCPU == nil || !monitor.memoryReady || monitor.diskTotal == 0)
-                    .help("采集至少 3 次后，可记录当前值并在退出应用或清理磁盘后回来查看变化。仅在本次运行期间保留。")
+                    .help("采集至少 3 次后可记录当前值。仅在这次运行期间保留。")
             }
             .font(.system(size: 12))
-            .lineLimit(1).minimumScaleFactor(0.85)
-            .padding(.horizontal, 16).frame(minHeight: 42)
-            .foregroundStyle(Color.breeze)
-            .background(Color.tide, in: RoundedRectangle(cornerRadius: 13))
+            .padding(.horizontal, 20).padding(.vertical, 13)
             .help("内存占用为估算值，已扣除可回收的页面。压力和交换用量仅在系统提供时显示。")
             if let baseline = monitor.baseline {
                 HStack(spacing: 12) {
@@ -131,14 +135,19 @@ private struct PerformanceSummary: View {
                         Text("可用空间 \(delta(monitor.diskFree - baseline.free, format: Units.bytes))")
                     }
                     Button { monitor.clearBaseline() } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(Color.subtle).help("清除本次对比")
+                        .buttonStyle(.plain).foregroundStyle(Color.subtle)
+                        .accessibilityLabel("清除本次对比").help("清除本次对比")
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 20).padding(.bottom, 13)
                 .font(.system(size: 12, weight: .medium)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.85).foregroundStyle(Color.ink)
-                .help("CPU 比较最近 3 次采样均值。数据会受后台活动影响，只表示观测到的变化。")
+                .help("CPU 比较最近 3 次采样均值。后台活动也会影响数据。")
             }
-        }
+        }.panelStyle(padding: 0)
+    }
+
+    private var separator: some View {
+        Divider().frame(height: 88)
     }
 
     private func delta(_ difference: Int64, format: (Int64) -> String) -> String {
@@ -151,56 +160,104 @@ func memorySize(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
 }
 
-private struct MetricTile: View {
+private struct LiveMetric: View {
     let name: String
-    let icon: String
-    let tint: Color
-    let value: String
+    let symbol: String
+    let color: Color
+    let value: Double?
     let caption: String
     let history: [Double]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var inspectedIndex: Int?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label(name, systemImage: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tint)
-            HStack(spacing: 12) {
-                Text(value).font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(Color.ink)
-                trace.frame(minWidth: 32, maxWidth: .infinity, minHeight: 32, maxHeight: 32)
-                    .accessibilityHidden(true)
-            }
-            Text(caption).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.subtle)
-        }
-        .lineLimit(1).minimumScaleFactor(0.82)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelStyle(padding: 16)
-        .accessibilityElement(children: .combine)
-        .help("显示\(name)使用率及最近 \(history.count) 次采样")
+    private var inspected: Int? {
+        guard let index = inspectedIndex, history.indices.contains(index) else { return nil }
+        return index
     }
 
+    var body: some View {
+        let number = inspected.map { history[$0] } ?? value
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .medium)).foregroundStyle(color)
+                Text(name).font(.system(size: 14, weight: .semibold))
+                Spacer(minLength: 4)
+                Text(number.map(Units.percent) ?? "—")
+                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    .monospacedDigit().foregroundStyle(inspected == nil ? Color.ink : color)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion || inspected != nil ? nil : .easeOut(duration: 0.24), value: number)
+            }
+            GeometryReader { box in
+                trace.contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let point):
+                            guard !history.isEmpty else { return }
+                            let fraction = min(1, max(0, (point.x - 6) / max(1, box.size.width - 12)))
+                            inspectedIndex = Int((fraction * CGFloat(history.count - 1)).rounded())
+                        case .ended: inspectedIndex = nil
+                        }
+                    }
+            }.frame(height: 46).accessibilityHidden(true)
+            HStack(spacing: 4) {
+                if let index = inspected {
+                    Text("采样 \(index + 1) / \(history.count)")
+                    Spacer(minLength: 4)
+                    if let peak = history.max() { Text("峰值 " + Units.percent(peak)) }
+                } else { Text(caption) }
+            }
+            .font(.system(size: 12)).monospacedDigit().foregroundStyle(Color.subtle)
+        }
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("最近 \(history.count) 次采样，最高使用率 \(history.max().map(Units.percent) ?? "暂不可用")")
+    }
+
+    // The scale stays fixed at 0–100%. Only sampled observations get a marker.
     private var trace: some View {
         Canvas { context, size in
+            let inset: CGFloat = 6
+            let width = max(0, size.width - 2 * inset)
+            let height = max(0, size.height - 2 * inset)
+            let guide = Color.subtle.opacity(0.23)
+            var midline = Path()
+            midline.move(to: CGPoint(x: inset, y: size.height / 2))
+            midline.addLine(to: CGPoint(x: width + inset, y: size.height / 2))
+            context.stroke(midline, with: .color(guide), style: StrokeStyle(lineWidth: 0.7, dash: [2, 3]))
             guard !history.isEmpty else { return }
-            let points = history.enumerated().map { index, amount in
-                CGPoint(x: 2 + (size.width - 5) * CGFloat(index) / CGFloat(max(1, history.count - 1)),
-                        y: 3 + (size.height - 7) * (1 - amount / 100))
+            let points: [CGPoint] = history.enumerated().map { index, amount in
+                let fraction = history.count == 1 ? 1 : CGFloat(index) / CGFloat(history.count - 1)
+                return CGPoint(x: inset + width * fraction, y: inset + height * (1 - CGFloat(amount) / 100))
             }
             guard let first = points.first, let last = points.last else { return }
-            var path = Path()
-            path.move(to: first)
+            var line = Path()
+            line.move(to: first)
             for (a, b) in zip(points, points.dropFirst()) {
                 let x = (a.x + b.x) / 2
-                path.addCurve(to: b, control1: CGPoint(x: x, y: a.y), control2: CGPoint(x: x, y: b.y))
+                line.addCurve(to: b, control1: CGPoint(x: x, y: a.y), control2: CGPoint(x: x, y: b.y))
             }
-            context.stroke(path, with: .color(tint), lineWidth: 1.8)
-            path.addLine(to: CGPoint(x: last.x, y: size.height))
-            path.addLine(to: CGPoint(x: first.x, y: size.height))
-            path.closeSubpath()
-            context.fill(path, with: .linearGradient(Gradient(colors: [tint.opacity(0.23), .clear]),
-                                                      startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: size.height)))
-            context.fill(Path(ellipseIn: CGRect(x: last.x - 2.6, y: last.y - 2.6, width: 5.2, height: 5.2)),
-                         with: .color(tint))
+            var area = line
+            area.addLine(to: CGPoint(x: last.x, y: size.height))
+            area.addLine(to: CGPoint(x: first.x, y: size.height))
+            area.closeSubpath()
+            let top = points.map(\.y).min() ?? 0
+            context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.32), color.opacity(0.015)]),
+                        startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: size.height)))
+            context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            let point = inspected.map { points[$0] } ?? last
+            if inspected != nil {
+                var rule = Path()
+                rule.move(to: CGPoint(x: point.x, y: 0))
+                rule.addLine(to: CGPoint(x: point.x, y: size.height))
+                context.stroke(rule, with: .color(color.opacity(0.6)), lineWidth: 1)
+            }
+            context.fill(Path(ellipseIn: CGRect(x: point.x - 6, y: point.y - 6, width: 12, height: 12)),
+                         with: .color(color.opacity(0.16)))
+            context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)),
+                         with: .color(color))
         }
     }
 }
@@ -228,9 +285,12 @@ private struct AppUsagePanel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Text("运行中的应用").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ink)
-                Text("\(running.count)").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.subtle)
+                if loaded {
+                    Text(query.isEmpty ? "\(running.count)" : "\(filtered.count) / \(running.count)")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.subtle).monospacedDigit()
+                }
                 Spacer()
-                TextField("搜索应用", text: $query).frame(width: 140)
+                PerformanceSearch(title: "搜索应用", query: $query)
                 Picker("排序", selection: $sort) {
                     ForEach(Sort.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
                 }.frame(width: 130)
@@ -242,20 +302,24 @@ private struct AppUsagePanel: View {
                 HStack {
                     Text(message)
                     Spacer()
-                    Button { self.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    Button { self.message = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).accessibilityLabel("隐藏提示")
                 }.font(.system(size: 12)).foregroundStyle(Color.breeze).padding(.bottom, 8)
             }
             if !loaded {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 95)
             } else if filtered.isEmpty {
-                Text(query.isEmpty ? "未获取到运行中的应用，可打开活动监视器查看。" : "未找到匹配的应用")
-                    .frame(maxWidth: .infinity, minHeight: 95).foregroundStyle(Color.subtle)
+                VStack(spacing: 10) {
+                    Image(systemName: query.isEmpty ? "waveform.path.ecg" : "magnifyingglass")
+                        .font(.system(size: 28, weight: .light))
+                    Text(query.isEmpty ? "无法读取运行中的应用，可打开活动监视器查看" : "未找到匹配的应用")
+                }.frame(maxWidth: .infinity, minHeight: 108).foregroundStyle(Color.subtle)
             } else {
                 HStack(spacing: 14) {
-                    Text("名称")
+                    column("名称", sort: .name)
                     Spacer()
-                    Text("CPU").frame(width: 74, alignment: .trailing)
-                    Text("内存").frame(width: 98, alignment: .trailing)
+                    column("CPU", sort: .cpu).frame(width: 74, alignment: .trailing)
+                    column("内存", sort: .memory).frame(width: 98, alignment: .trailing)
                     Color.clear.frame(width: 66, height: 1)
                 }
                 .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.subtle)
@@ -280,6 +344,18 @@ private struct AppUsagePanel: View {
         } message: { _ in Text("请先保存工作。应用可以拒绝退出，此操作不会强制结束进程。") }
     }
 
+    private func column(_ title: String, sort option: Sort) -> some View {
+        Button { sort = option } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                if sort == option {
+                    Image(systemName: option == .name ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+            }.foregroundStyle(sort == option ? Color.breeze : Color.subtle)
+        }.buttonStyle(.plain).help("按" + option.rawValue + "排序")
+    }
+
     @ViewBuilder private func appRow(_ item: AppUsage) -> some View {
         HStack(spacing: 14) {
             if let icon = item.app.icon {
@@ -301,6 +377,7 @@ private struct AppUsagePanel: View {
         }
         .font(.system(size: 13)).foregroundStyle(Color.ink)
         .monospacedDigit().frame(height: 50)
+        .lineLimit(1).minimumScaleFactor(0.85)
         .help("进程 \(item.id) · 系统组件与非应用程序目录中的程序仅供查看。")
     }
 
@@ -324,5 +401,32 @@ private struct AppUsagePanel: View {
             old = now
             do { try await Task.sleep(nanoseconds: wait) } catch { return }
         }
+    }
+}
+
+struct PerformanceSearch: View {
+    let title: String
+    @Binding var query: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Color.subtle)
+            TextField(title, text: $query).textFieldStyle(.plain).focused($focused)
+                .accessibilityLabel(title)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    focused = true
+                } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.subtle) }
+                    .buttonStyle(.plain).accessibilityLabel("清除搜索")
+            }
+        }.font(.system(size: 13))
+            .padding(.horizontal, 10).frame(width: 178, height: 29)
+            .background(Color.subtle.opacity(0.09), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(focused ? Color.breeze.opacity(0.7) : .clear, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
     }
 }

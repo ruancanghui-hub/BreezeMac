@@ -3,7 +3,7 @@ import BreezeCore
 
 enum Page: String, CaseIterable, Identifiable {
     case home = "智能体检", cleanup = "系统清理", protection = "安全防护", performance = "性能优化", apps = "应用管理", files = "文件整理"
-    case map = "空间透视", tools = "工具箱", history = "清理记录"
+    case map = "空间透视", tools = "工具箱", history = "清理记录", network = "网络调优"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -11,6 +11,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .cleanup: "bubbles.and.sparkles"
         case .protection: "checkmark.shield"
         case .performance: "gauge.with.dots.needle.67percent"
+        case .network: "wifi"
         case .apps: "square.grid.2x2"
         case .files: "folder"
         case .map: "chart.pie"
@@ -21,7 +22,7 @@ enum Page: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .home, .performance: .breeze
-        case .cleanup, .map, .files: .ocean
+        case .cleanup, .map, .files, .network: .ocean
         case .protection, .tools: .iris
         case .history: .subtle
         case .apps: .coral
@@ -101,10 +102,13 @@ extension Kind {
     }
     var color: Color {
         switch self {
-        case .duplicate, .ai, .old, .privacy: .iris
-        case .similar, .attachment, .log, .application: .coral
-        case .large, .cache, .space, .leftover, .download: .breeze
-        case .trash, .threat: .subtle
+        case .duplicate, .ai, .old, .privacy: .indigo
+        case .similar: .pink
+        case .log, .application: .orange
+        case .developer, .attachment, .download, .cache, .space: .blue
+        case .large, .leftover: .teal
+        case .trash: .gray
+        case .threat: .mintLeaf
         default: .ocean
         }
     }

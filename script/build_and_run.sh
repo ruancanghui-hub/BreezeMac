@@ -16,7 +16,7 @@ bundle="$stage/BreezeMac.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$stage/BreezeMac.iconset"
 cp ".build/$configuration/BreezeMac" "$bundle/Contents/MacOS/"
 cp Artwork/Info.plist "$bundle/Contents/"
-cp Artwork/Breeze.png "$bundle/Contents/Resources/"
+cp Artwork/Feather.png "$bundle/Contents/Resources/"
 if [[ "$configuration" == release ]]; then strip -x "$bundle/Contents/MacOS/BreezeMac"; fi
 swift script/Icon.swift "$stage/BreezeMac.iconset" "$bundle/Contents/Resources/BreezeMac.icns"
 plutil -lint "$bundle/Contents/Info.plist"

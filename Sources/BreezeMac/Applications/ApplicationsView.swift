@@ -57,7 +57,7 @@ struct ApplicationsView: View {
         }
         .foregroundStyle(Color.ink)
         .padding(.horizontal, 30)
-        .padding(.bottom, 24)
+        .padding(.top, 8).padding(.bottom, 24)
         .task(id: store.excluded) {
             if inventory.needsRefresh(excluding: store.excluded) {
                 await inventory.refresh(excluding: store.excluded)
@@ -118,7 +118,7 @@ private struct AppBrowser: View {
                                     ApplicationIcon(url: app.location, side: 34)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(app.name).fontWeight(.medium).lineLimit(1)
-                                        Text(app.version).font(.caption).foregroundStyle(Color.subtle).lineLimit(1)
+                                        Text(app.version.isEmpty ? "本机应用" : app.version).font(.caption).foregroundStyle(Color.subtle).lineLimit(1)
                                     }
                                     Spacer(minLength: 2)
                                     if app.isProtected {
@@ -162,10 +162,27 @@ private struct ApplicationIcon: View {
     var body: some View {
         Group {
             if let icon { Image(nsImage: icon).resizable() }
-            else { Image(systemName: "app.dashed").resizable().padding(4) }
+            else { SymbolTile(symbol: "app", color: .indigo, side: side * 0.8) }
         }
         .frame(width: side, height: side)
-        .task(id: url) { icon = NSWorkspace.shared.icon(forFile: url.path) }
+        .task(id: url) {
+            let bundleURL = url
+            let data = await Task.detached(priority: .utility) { Self.localIcon(bundleURL) }.value
+            guard !Task.isCancelled else { return }
+            icon = data.flatMap(NSImage.init(data:)) ?? NSWorkspace.shared.icon(forFile: url.path)
+        }
+    }
+
+    // Prefer the app's own icon when Launch Services can only return a generic tile.
+    nonisolated private static func localIcon(_ url: URL) -> Data? {
+        guard let entry = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+              !entry.isEmpty, !entry.contains("/"), entry != ".", entry != ".." else { return nil }
+        let filename = entry.lowercased().hasSuffix(".icns") ? entry : entry + ".icns"
+        let path = url.appendingPathComponent("Contents/Resources").appendingPathComponent(filename)
+        guard path.resolvingSymlinksInPath().path == path.path,
+              let values = try? path.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+              values.isRegularFile == true, let bytes = values.fileSize, bytes <= 8 * 1024 * 1024 else { return nil }
+        return try? Data(contentsOf: path, options: .mappedIfSafe)
     }
 }
 
@@ -189,7 +206,7 @@ private struct AppDetails: View {
                 ApplicationIcon(url: app.location, side: 60)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(app.name).font(.system(size: 19, weight: .semibold)).lineLimit(1)
-                    Text((app.storeReceipt ? "App Store" : "本机应用") + " · " + app.version)
+                    Text((app.storeReceipt ? "App Store" : "本机应用") + (app.version.isEmpty ? "" : " · " + app.version))
                         .font(.callout).foregroundStyle(Color.subtle).lineLimit(1)
                     Text(app.identifier).font(.caption).foregroundStyle(Color.subtle)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
@@ -213,9 +230,13 @@ private struct AppDetails: View {
                 }
                 ScrollView {
                     if let related, related.isEmpty {
-                        Text(multipleCopies ? "发现同一标识的多个副本，共享数据已受保护。" : "未找到可访问且标识匹配的关联文件。")
-                            .font(.callout).foregroundStyle(Color.subtle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(spacing: 10) {
+                            Image(systemName: multipleCopies ? "lock.shield" : "folder")
+                                .font(.system(size: 35, weight: .light)).foregroundStyle(Color.subtle.opacity(0.68))
+                            Text(multipleCopies ? "共享数据已受保护" : "没有关联文件").font(.headline)
+                            Text(multipleCopies ? "找到了多个标识相同的应用副本。" : "未找到可访问且标识匹配的文件。")
+                                .foregroundStyle(Color.subtle).font(.callout)
+                        }.frame(maxWidth: .infinity).padding(.top, 60)
                     } else {
                         LazyVStack(spacing: 2) {
                             ForEach(related ?? []) { item in
@@ -236,8 +257,8 @@ private struct AppDetails: View {
                     Button("重置所选数据…") { submit(uninstall: false) }
                         .buttonStyle(SoftButtonStyle()).disabled(chosen.isEmpty)
                     Spacer()
-                    Button("卸载…") { submit(uninstall: true) }
-                        .buttonStyle(AccentButtonStyle())
+                    Button("卸载…", role: .destructive) { submit(uninstall: true) }
+                        .buttonStyle(.bordered).controlSize(.large).tint(.red)
                 }
                 .disabled(running || inventory.updates.installing != nil)
             }

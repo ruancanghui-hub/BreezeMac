@@ -1,14 +1,24 @@
 # BreezeMac 轻风清理
 
-<img src="Artwork/Breeze.png" align="right" width="240" alt="BreezeMac 的笔记本与清风插画">
+<img src="Artwork/Feather.png" align="right" width="240" alt="BreezeMac 的玻璃羽毛">
 
 BreezeMac 是一款中文原生 macOS 清理与性能诊断工具。它能帮你定位磁盘占用、检查高负载应用、找出重复文件，并在移动文件前列出完整的复核清单。
 
-**1.1.0 · macOS 14 及以上 · SwiftUI / SwiftPM**
+**1.3.0 · macOS 14 及以上 · SwiftUI / SwiftPM**
 
 [使用指南](docs/USER_GUIDE.md) · [构建、测试与排障](docs/DEVELOPMENT.md) · [反馈问题](https://github.com/ruancanghui-hub/BreezeMac/issues)
 
 <br clear="right">
+
+## 新版窗口
+
+按 **⌘K** 搜索功能，用方向键选择，按回车打开。按 **⌃⌘S** 收起或展开侧栏。首页显示实时读数，点 CPU、内存或磁盘就能查看对应详情。颜色跟随系统外观，减少动态效果与降低透明度设置也会生效。
+
+## 网页慢，还是开会时卡顿？
+
+按 **⌘0** 打开「网络调优」。先检查 Wi-Fi 信号、网络路径与系统代理。点「检测网页响应」会向 Apple 和 Microsoft 各发 3 次 HTTPS 请求，仅取响应头。下载或同步时卡顿，可查看占网应用，先在原应用暂停传输，再复测网页响应。只有确认闲置的应用才建议退出。
+
+「满载测速」会在确认后调用 macOS 自带的 networkQuality，可能消耗数 GB 流量。请避开手机热点、按量计费网络和视频通话。详见[网络调优指南](docs/USER_GUIDE.md#网络调优)。
 
 ## 电脑正在卡顿？
 
@@ -20,7 +30,7 @@ BreezeMac 是一款中文原生 macOS 清理与性能诊断工具。它能帮你
 
 请在 Mac 上安装完整 Xcode，首次打开并完成组件安装。项目没有第三方 Swift 包依赖。当前已验证的构建环境为 Apple 芯片、Xcode 26.6 和 Swift 6.3.3。
 
-使用 1.1.0 源码包时，解压后在包含 Package.swift 的目录运行 `./script/build_and_run.sh`。如需获取 GitHub 默认分支的版本，可在「终端」中运行以下命令。
+使用 1.3.0 源码包时，解压后在包含 Package.swift 的目录运行 `./script/build_and_run.sh`。如需获取 GitHub 默认分支的版本，可在「终端」中运行以下命令。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
