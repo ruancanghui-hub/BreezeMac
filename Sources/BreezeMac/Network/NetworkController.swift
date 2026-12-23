@@ -17,6 +17,7 @@ final class NetworkController: ObservableObject {
     @Published private(set) var boostStage: String?
     @Published private(set) var actionNotes: [String] = []
     @Published private(set) var quitIDs = Set<UUID>()
+    let vpn: VPNRouteController
     private var capacity: LinkCapacity?
     typealias TrafficProbe = @MainActor () async throws -> [AppTrafficProbe.Row]
     private let traffic: TrafficProbe
@@ -29,12 +30,14 @@ final class NetworkController: ObservableObject {
     typealias RoundUpdate = @Sendable (Int) async -> Void
     private let sample: (@escaping RoundUpdate) async throws -> NetworkAssessment
 
-    init(traffic: @escaping TrafficProbe = { try await AppTrafficProbe.sustained() },
+    init(vpn: VPNRouteController? = nil,
+         traffic: @escaping TrafficProbe = { try await AppTrafficProbe.sustained() },
          reviewTraffic: @escaping TrafficProbe = { try await AppTrafficProbe.read() },
          boostLink: @escaping () async -> NetworkLinkSnapshot = { await NetworkLinkProbe.collect() },
          sample: @escaping (@escaping RoundUpdate) async throws -> NetworkAssessment = {
         try await NetworkController.check(progress: $0)
     }) {
+        self.vpn = vpn ?? VPNRouteController()
         self.sample = sample
         self.traffic = traffic
         self.boostLink = boostLink
@@ -55,6 +58,7 @@ final class NetworkController: ObservableObject {
 
     func leave() {
         visible = false
+        vpn.stop()
         refresh?.cancel()
         updating = false
         cancel()
@@ -125,6 +129,15 @@ final class NetworkController: ObservableObject {
         let wasBoosting = boostStage != nil
         boostStage = nil
         message = (wasBoosting ? "已停止提速。已发出的退出请求仍可能生效。" : "已停止检测。") + (current == nil ? "" : "下方保留上次完成的结果。")
+    }
+
+    func resetForRouteChange() {
+        guard !busy else { return }
+        clear()
+        capacity = nil
+        refresh?.cancel()
+        updating = false
+        link = nil
     }
 
     func clear() {

@@ -17,7 +17,7 @@ swift --version
 
 ## 从干净目录构建
 
-使用随附的 1.4.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
+使用随附的 1.5.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -37,6 +37,7 @@ open dist/BreezeMac.app
 | `./script/build_and_run.sh --verify` | 打开发布版后检查进程，需可用的桌面会话 |
 | `./script/preview.sh` | 将独立渲染的界面保存到 `.build/preview/` |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --diagnose` | 只读采样三段整机负载，不访问应用列表或发送 Apple 事件 |
+| `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --vpn-check` | 只读查询运行中的 Clash Verge，输出模式、TUN 开关和可比较手动组数量。不会输出节点名、变更节点或发起外网检测。不可用时返回 2 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --network-check` | 向 Apple 与 Microsoft 发起 3 轮 HTTPS HEAD，输出只读摘要。返回码 0 表示全部成功，2 表示请求未全部成功，1 表示被中断。不会发起满载测速或维护操作 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --audit` | 在终端执行只读快速扫描并输出汇总 |
 
@@ -63,9 +64,12 @@ swift test --disable-sandbox
 | [NetworkLinkTests](../Tests/BreezeCoreTests/NetworkLinkTests.swift) | 无线信号、噪声、计费网络、断网及缺失读数 |
 | [WebCheckTests](../Tests/BreezeCoreTests/WebCheckTests.swift) | 网页计时、取消、代理、路径变化和 DNS 刷新条件 |
 | [TrafficSampleTests](../Tests/BreezeCoreTests/TrafficSampleTests.swift) | 流量解析、进程与子进程归属、计数器减少 |
+| [VergeClientTests](../Tests/BreezeCoreTests/VergeClientTests.swift) | 本机接口、策略组筛选、名称编码、错误处理 |
+| [RouteTrialTests](../Tests/BreezeCoreTests/RouteTrialTests.swift) | 两站波动、缺样、候选排序和推荐门槛 |
+| [RouteOptimizerTests](../Tests/BreezeCoreTests/RouteOptimizerTests.swift) | 无写入比较、实际路径复核、超时和手动切换保护、恢复原节点 |
 | [LoadedQualityTests](../Tests/BreezeCoreTests/LoadedQualityTests.swift) | 满载结果解析、单位换算、本地测试子进程超时与取消 |
 
-1.4.0 的 76 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
+1.5.0 的 100 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
 
 完整的桌面验收还需要在正常登录的 Mac 上检查启动及权限交互。可以先在个人目录创建测试文件夹，放入两个内容相同的临时文件，通过「文件整理 → 重复文件」检查原件锁定。只对自己新建的副本测试放回流程，避免用工作资料做删除测试。浏览器、邮件授权、商店更新及管理员维护需要分别验证。
 
@@ -79,6 +83,13 @@ swift test --disable-sandbox
 - LoadHistory 复用约 3 秒一次的系统采样。连续三次 CPU 超过 80%，或连续两段换页各至少 8 MiB 且合计达到 64 MiB，或观察到系统压力、热状态异常时，记录主要信号。不持续扫描应用列表，不写磁盘。
 - 预览脚本会运行只读检测、取消并再次采样，不会主动退出应用、访问浏览器或改动系统配置。隔离运行时可能无法枚举桌面应用、取得压力值或接收焦点通知。
 - 在正常桌面会话做交互验证时，使用无工作文稿的测试应用，先核对最近使用保护，再等待 15 秒检查选择、退出、实际退出状态和重开。Chrome 测试用独立的普通窗口和无敏感信息的网页。分别验证当前页保护、暂存、重开、关闭原窗口和拒绝自动化权限。
+
+## VPN 线路优选的验证范围
+
+- [VergeClient](../Sources/BreezeCore/VergeClient.swift) 通过系统 curl 访问固定的 Clash Verge Rev 本机 Unix 套接字 `/tmp/verge/verge-mihomo.sock`。不开放端口，不读取订阅文件或控制密钥。仅使用 [Mihomo API](https://wiki.metacubex.one/en/api/) 的运行配置、代理列表、具体节点延迟与手动策略组切换操作。名称只在进程标准输入中传递。客户端未运行、接口不兼容或不可访问时可用手动对比。
+- [RouteTrial](../Sources/BreezeCore/RouteTrial.swift) 要求两条线路 6/6 成功。逐站比较三次耗时中位数，差距需大于 20 ms、原中位数的 10% 和两条线路该站极差之和。候选各站极差不能超过 40 ms 与该站中位数一半中的较大值。这是短时筛选条件，无法预测站点路由和其他业务表现。
+- [RouteOptimizer](../Sources/BreezeCore/RouteOptimizer.swift) 仅在确认并取得完整基线后写入。读回核对手动组、成员、选择、模式和 TUN 状态。客户端未提供原子比较并切换，其他应用仍可能在读写之间调整节点。恢复前若发现选择不同会放弃写入。切换后通过 WebProbe 和 BoostEvidence 复测，避免将节点延迟当成 Mac 实际网页响应。两个目标可能受分流规则影响。
+- 单元及界面测试使用模拟服务，不改动真实代理。现场验证需在受信任的测试组进行，确认失败时能手动恢复。切换中强制退出或本机服务失联可能导致自动恢复不完整。
 
 ## 网络调优的验证范围
 

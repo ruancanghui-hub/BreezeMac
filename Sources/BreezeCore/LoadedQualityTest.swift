@@ -45,7 +45,7 @@ final class BoundedNetworkProcess {
         if process.isRunning { process.terminate() }
     }
 
-    func read() async throws -> Data {
+    func read(maxBytes: Int = LoadedQuality.maxBytes) async throws -> Data {
         guard !started else { throw Failure.incomplete }
         guard !cancelled else { throw CancellationError() }
         try Task.checkCancellation()
@@ -59,7 +59,7 @@ final class BoundedNetworkProcess {
         // reads avoid a stalled child ever blocking navigation or the Cancel action.
         let flags = fcntl(fd, F_GETFL)
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw Failure.unavailable }
-        process.standardInput = FileHandle.nullDevice
+        if process.standardInput == nil { process.standardInput = FileHandle.nullDevice }
         process.standardError = FileHandle.nullDevice
         process.standardOutput = output
         do { try process.run() } catch { throw Failure.unavailable }
@@ -74,7 +74,7 @@ final class BoundedNetworkProcess {
                 guard ContinuousClock.now < deadline else { throw Failure.timedOut }
                 let count = Darwin.read(fd, &buffer, buffer.count)
                 if count > 0 {
-                    guard data.count + count <= LoadedQuality.maxBytes else { throw Failure.incomplete }
+                    guard data.count + count <= maxBytes else { throw Failure.incomplete }
                     data.append(contentsOf: buffer.prefix(count))
                     continue
                 }

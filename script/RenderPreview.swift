@@ -12,7 +12,11 @@ private final class PreviewWindow: NSWindow {
         app.setActivationPolicy(.prohibited)
         // Keep all external requests and repair commands out of the UI test.
         let example = PreviewTraffic()
-        let network = NetworkController(traffic: { example.rows() }, reviewTraffic: { [] },
+        let localRoutes = PreviewRoutes()
+        let vpn = VPNRouteController(service: localRoutes,
+                                     link: { PreviewRoutes.link },
+                                     sample: { await localRoutes.report() })
+        let network = NetworkController(vpn: vpn, traffic: { example.rows() }, reviewTraffic: { [] },
                                         boostLink: { example.link }) { progress in
             await progress(1)
             try await Task.sleep(for: .milliseconds(120))
@@ -66,6 +70,40 @@ private final class PreviewWindow: NSWindow {
                 if page == .network {
                     // Opening the page must not trigger an external request.
                     precondition(!store.network.measuring && store.network.current == nil)
+                    let vpn = store.network.vpn
+                    precondition(vpn.inventory == nil && !vpn.busy)
+                    func settle() async throws {
+                        for _ in 0..<200 where vpn.busy { try await Task.sleep(for: .milliseconds(10)) }
+                        precondition(!vpn.busy)
+                    }
+                    vpn.read()
+                    try await settle()
+                    precondition(vpn.candidates.count == 3)
+                    vpn.compare()
+                    vpn.stop()
+                    try await settle()
+                    precondition(vpn.plan == nil && !vpn.canUndo)
+                    vpn.compare()
+                    try await settle()
+                    guard let measured = vpn.plan, measured.canTry else { exit(12) }
+                    try await capture("vpn-compare-fixture")
+                    vpn.apply(measured)
+                    try await settle()
+                    precondition(vpn.outcome?.status == .retained && vpn.canUndo)
+                    try await capture("vpn-result-fixture")
+                    vpn.undo()
+                    try await settle()
+                    precondition(!vpn.canUndo && vpn.outcome == nil)
+                    vpn.read()
+                    try await settle()
+                    precondition(vpn.selected?.current == "线路 A（模拟）")
+                    vpn.measureManually()
+                    try await settle()
+                    vpn.measureManually()
+                    try await settle()
+                    precondition(vpn.manual.count == 2)
+                    vpn.finish()
+                    precondition(vpn.manual.isEmpty && vpn.outcome == nil)
                     store.network.start()
                     store.network.cancel()
                     precondition(store.network.current == nil && !store.network.busy)
@@ -207,5 +245,32 @@ private final class PreviewWindow: NSWindow {
             (0..<WebCheck.rounds).map { _ in WebReading(target: target, responseMS: delay) }
         }
         return NetworkAssessment(check: WebCheck(items), start: link, end: link)
+    }
+}
+
+/// Synthetic only. This actor has no transport or access to user configuration.
+private actor PreviewRoutes: RouteService {
+    static let link = NetworkLinkSnapshot(status: .connected, interface: .wifi, supportsDNS: true, proxyEnabled: false)
+    private let names = ["线路 A（模拟）", "线路 B（模拟）", "线路 C（模拟）", "线路 D（模拟）"]
+    private var selection = 0
+    func inventory() throws -> VergeInventory {
+        VergeInventory(mode: "global", tun: true, groups: [
+            VergeGroup(name: "GLOBAL", current: names[selection], nodes: names)
+        ])
+    }
+    func delay(node: String, target: WebTarget) async throws -> Int {
+        try await Task.sleep(for: .milliseconds(8))
+        return [350, 95, 188, 325][names.firstIndex(of: node)!] + (target == .apple ? 10 : 0)
+    }
+    func select(group: String, node: String) {
+        precondition(group == "GLOBAL")
+        selection = names.firstIndex(of: node)!
+    }
+    func report() -> NetworkAssessment {
+        let duration: Double = selection == 0 ? 490 : 220
+        let rows = WebTarget.allCases.flatMap { site in
+            (0..<WebCheck.rounds).map { _ in WebReading(target: site, responseMS: duration) }
+        }
+        return NetworkAssessment(check: WebCheck(rows), start: Self.link, end: Self.link)
     }
 }

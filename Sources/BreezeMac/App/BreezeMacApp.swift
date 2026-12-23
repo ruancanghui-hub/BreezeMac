@@ -4,6 +4,19 @@ import BreezeCore
 @main
 enum BreezeEntry {
     @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().first == "--vpn-check" {
+            Task {
+                do {
+                    let info = try await VergeClient().inventory()
+                    print("Clash Verge · \(info.mode) · TUN \(info.tun.map { $0 ? "已开启" : "未开启" } ?? "未知") · 可比较的手动组 \(info.groups.count)")
+                    exit(0)
+                } catch {
+                    print("本地接口不可用或暂不支持。未查询外网，未调整任何节点。")
+                    exit(2)
+                }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.dropFirst().first == "--network-check" {
             Task.detached(priority: .utility) {
                 do {
@@ -62,6 +75,14 @@ enum BreezeEntry {
 @MainActor
 private final class QuitGuard: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if VPNRouteController.changeInFlight {
+            let alert = NSAlert()
+            alert.messageText = "正在验证 VPN 线路"
+            alert.informativeText = "现在退出可能中断验证或恢复。请等待本次操作完成。"
+            alert.addButton(withTitle: "继续等待")
+            alert.addButton(withTitle: "仍然退出")
+            if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
         guard BrowserCareView.hasStashedTabs else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning

@@ -3,6 +3,7 @@ import BreezeCore
 
 struct NetworkPage: View {
     @ObservedObject var model: NetworkController
+    @ObservedObject var vpn: VPNRouteController
     @ObservedObject var speed: SpeedController
     let openBrowser: () -> Void
     @ObservedObject private var maintenance = MaintenanceSession.shared
@@ -11,7 +12,7 @@ struct NetworkPage: View {
     @State private var confirmDNS = false
     @State private var details = false
 
-    private var blocked: Bool { testingLoad || testingTraffic || maintenance.running != nil }
+    private var blocked: Bool { vpn.busy || testingLoad || testingTraffic || maintenance.running != nil }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -21,6 +22,9 @@ struct NetworkPage: View {
             .onChange(of: model.measuring) { _, now in
                 if now { proxy.scrollTo("networkTop", anchor: .top) }
             }
+        }
+        .onChange(of: vpn.busy) { _, active in
+            if !active && model.link == nil { model.readLink() }
         }
         .onAppear { model.enter() }
         .onDisappear { model.leave() }
@@ -49,12 +53,14 @@ struct NetworkPage: View {
                     Spacer()
                 }.buttonStyle(.link).font(.callout).padding(.horizontal, 4)
             }
+            VPNRoutePanel(vpn: vpn, blocked: model.busy || testingLoad || testingTraffic || maintenance.running != nil,
+                          resetMeasurements: model.resetForRouteChange)
             linkCard
             TrafficPanel(speed: speed, session: speed.session,
-                         blocked: model.busy || testingLoad || maintenance.running != nil,
+                         blocked: vpn.busy || model.busy || testingLoad || maintenance.running != nil,
                          running: $testingTraffic,
                          recheck: model.current == nil ? nil : { model.start() })
-            LoadedQualityPanel(blocked: model.busy || testingTraffic || maintenance.running != nil,
+            LoadedQualityPanel(blocked: vpn.busy || model.busy || testingTraffic || maintenance.running != nil,
                                running: $testingLoad, onCapacity: model.rememberCapacity)
         }
         .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 28)
@@ -230,7 +236,7 @@ struct NetworkPage: View {
                 }
                 Spacer(minLength: 0)
                 Button { model.readLink() } label: { Image(systemName: "arrow.clockwise").frame(width: 24, height: 24) }
-                    .buttonStyle(.plain).foregroundStyle(Color.breeze).disabled(model.updating || model.busy)
+                    .buttonStyle(.plain).foregroundStyle(Color.breeze).disabled(model.updating || model.busy || vpn.busy)
                     .accessibilityLabel("刷新本机网络状态").help("刷新本机网络状态")
                 Button("网络设置") { model.openSettings() }.buttonStyle(SoftButtonStyle()).fixedSize()
             }

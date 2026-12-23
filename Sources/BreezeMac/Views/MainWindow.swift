@@ -110,7 +110,7 @@ struct MainWindow: View {
         case .home: Dashboard(store: store, monitor: store.monitor, inspector: store.inspector, inventory: store.inventory)
         case .cleanup: CleaningPage(store: store)
         case .performance: PerformanceView(store: store, monitor: store.monitor)
-        case .network: NetworkPage(model: store.network, speed: store.speed) { store.browserSheet = true }
+        case .network: NetworkPage(model: store.network, vpn: store.network.vpn, speed: store.speed) { store.browserSheet = true }
         case .protection: ProtectionView(store: store)
         case .apps: ApplicationsView(store: store)
         case .files: FilePage(store: store)

@@ -61,6 +61,24 @@ final class LoadedQualityTests: XCTestCase {
         catch LoadedQualityTest.Failure.incomplete {}
     }
 
+    @MainActor func testBoundedReadPreservesExplicitStdinAndRejectsOversizedData() async throws {
+        let data = Data("本地模拟输入\n".utf8)
+        func command() throws -> BoundedNetworkProcess {
+            let child = fixture("/bin/cat", [])
+            let pipe = Pipe()
+            try pipe.fileHandleForWriting.write(contentsOf: data)
+            try pipe.fileHandleForWriting.close()
+            child.standardInput = pipe
+            return BoundedNetworkProcess(process: child, timeout: .seconds(2))
+        }
+        let output = try await command().read(maxBytes: data.count)
+        XCTAssertEqual(output, data)
+        do {
+            _ = try await command().read(maxBytes: data.count - 1)
+            XCTFail("Exceeded the requested size limit")
+        } catch LoadedQualityTest.Failure.incomplete {}
+    }
+
     @MainActor func testFailedRunDoesNotExposePartialResults() async throws {
         let bad = fixture("/bin/echo", [#"{"dl_throughput":45000000,"error_code":-1001}"#])
         let probe = LoadedQualityTest(process: bad, timeout: .seconds(2))
