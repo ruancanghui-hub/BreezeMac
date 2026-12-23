@@ -17,7 +17,7 @@ swift --version
 
 ## 从干净目录构建
 
-使用随附的 1.5.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
+使用随附的 1.6.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -37,6 +37,7 @@ open dist/BreezeMac.app
 | `./script/build_and_run.sh --verify` | 打开发布版后检查进程，需可用的桌面会话 |
 | `./script/preview.sh` | 将独立渲染的界面保存到 `.build/preview/` |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --diagnose` | 只读采样三段整机负载，不访问应用列表或发送 Apple 事件 |
+| `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --link-traffic` | 只读采样约 2.4 秒，输出本机网卡平均接收和发送速率（Mbps）及新增错误数。不发起外网请求。计数不可用或不稳定时返回 2 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --vpn-check` | 只读查询运行中的 Clash Verge，输出模式、TUN 开关和可比较手动组数量。不会输出节点名、变更节点或发起外网检测。不可用时返回 2 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --network-check` | 向 Apple 与 Microsoft 发起 3 轮 HTTPS HEAD，输出只读摘要。返回码 0 表示全部成功，2 表示请求未全部成功，1 表示被中断。不会发起满载测速或维护操作 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --audit` | 在终端执行只读快速扫描并输出汇总 |
@@ -67,9 +68,11 @@ swift test --disable-sandbox
 | [VergeClientTests](../Tests/BreezeCoreTests/VergeClientTests.swift) | 本机接口、策略组筛选、名称编码、错误处理 |
 | [RouteTrialTests](../Tests/BreezeCoreTests/RouteTrialTests.swift) | 两站波动、缺样、候选排序和推荐门槛 |
 | [RouteOptimizerTests](../Tests/BreezeCoreTests/RouteOptimizerTests.swift) | 无写入比较、实际路径复核、超时和手动切换保护、恢复原节点 |
+| [LinkTrafficTests](../Tests/BreezeCoreTests/LinkTrafficTests.swift) | 网卡筛选、隧道去重、计数回退和接口变化 |
+| [QuickVerificationTests](../Tests/BreezeCoreTests/QuickVerificationTests.swift) | 线路授权范围、下载前后验证、热点限制与失败恢复 |
 | [LoadedQualityTests](../Tests/BreezeCoreTests/LoadedQualityTests.swift) | 满载结果解析、单位换算、本地测试子进程超时与取消 |
 
-1.5.0 的 100 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
+1.6.0 的 122 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
 
 完整的桌面验收还需要在正常登录的 Mac 上检查启动及权限交互。可以先在个人目录创建测试文件夹，放入两个内容相同的临时文件，通过「文件整理 → 重复文件」检查原件锁定。只对自己新建的副本测试放回流程，避免用工作资料做删除测试。浏览器、邮件授权、商店更新及管理员维护需要分别验证。
 
@@ -84,18 +87,25 @@ swift test --disable-sandbox
 - 预览脚本会运行只读检测、取消并再次采样，不会主动退出应用、访问浏览器或改动系统配置。隔离运行时可能无法枚举桌面应用、取得压力值或接收焦点通知。
 - 在正常桌面会话做交互验证时，使用无工作文稿的测试应用，先核对最近使用保护，再等待 15 秒检查选择、退出、实际退出状态和重开。Chrome 测试用独立的普通窗口和无敏感信息的网页。分别验证当前页保护、暂存、重开、关闭原窗口和拒绝自动化权限。
 
+## 一键智能加速的验证范围
+
+- [LinkTraffic](../Sources/BreezeCore/LinkTraffic.swift) 每隔约 1.2 秒通过 getifaddrs 读取一次计数，共读三次。仅合计稳定启用的 en 系列接口，避免重复计入 utun 隧道流量。接口集合变化、计数回退或重置时丢弃样本。当前用量无法反映剩余带宽，接口错误也无法推算互联网丢包率。
+- [QuickAcceleration](../Sources/BreezeMac/Network/QuickAcceleration.swift) 的授权只保存在内存中，限定场景。应用须匹配标识、安装路径、启动时间和 PID。线路仅限原节点和最多三个已确认候选，复用时核对策略组、成员、当前选择、模式及 TUN。视频会议不换线，下载模式不复用授权。
+- [QuickVerification](../Sources/BreezeCore/QuickVerification.swift) 在日常上网模式下分别评估节点探测及 Mac 实际复测。前后两轮均需两站各三次成功且波动可接受。各站耗时中位数的降幅扣除前后绝对偏差中位数后，平均降幅须超过 20 ms 且超过原平均值的 10%。单站允许变慢的幅度取该站原中位数的 5%，限制在 10 至 25 ms。
+- 下载模式只在明确非计费且未启用低数据模式的 Wi-Fi 或以太网上试用一条稳定、网页响应未明显退步的候选线路。延迟不能推算下载速度。用户确认后，换线前后各运行一次 `networkQuality -u -M 12 -c`，每次超时限为 17 秒，可能消耗数 GB 流量。下载提升至少 12% 且不少于 1 Mbps，单站耗时增加不超过 35 ms 与该站原中位数的 15% 中的较大值，才保留新节点。验证失败时按下方恢复规则处理。
+
 ## VPN 线路优选的验证范围
 
 - [VergeClient](../Sources/BreezeCore/VergeClient.swift) 通过系统 curl 访问固定的 Clash Verge Rev 本机 Unix 套接字 `/tmp/verge/verge-mihomo.sock`。不开放端口，不读取订阅文件或控制密钥。仅使用 [Mihomo API](https://wiki.metacubex.one/en/api/) 的运行配置、代理列表、具体节点延迟与手动策略组切换操作。名称只在进程标准输入中传递。客户端未运行、接口不兼容或不可访问时可用手动对比。
-- [RouteTrial](../Sources/BreezeCore/RouteTrial.swift) 要求两条线路 6/6 成功。逐站比较三次耗时中位数，差距需大于 20 ms、原中位数的 10% 和两条线路该站极差之和。候选各站极差不能超过 40 ms 与该站中位数一半中的较大值。这是短时筛选条件，无法预测站点路由和其他业务表现。
-- [RouteOptimizer](../Sources/BreezeCore/RouteOptimizer.swift) 仅在确认并取得完整基线后写入。读回核对手动组、成员、选择、模式和 TUN 状态。客户端未提供原子比较并切换，其他应用仍可能在读写之间调整节点。恢复前若发现选择不同会放弃写入。切换后通过 WebProbe 和 BoostEvidence 复测，避免将节点延迟当成 Mac 实际网页响应。两个目标可能受分流规则影响。
+- 手动选线时，[RouteTrial](../Sources/BreezeCore/RouteTrial.swift) 要求两条线路 6/6 成功。逐站比较三次耗时中位数，差距需大于 20 ms、原中位数的 10% 和两条线路该站极差之和。候选各站极差不能超过 40 ms 与该站中位数一半中的较大值。这是短时筛选条件，无法预测站点路由和其他业务表现。
+- [RouteOptimizer](../Sources/BreezeCore/RouteOptimizer.swift) 仅在确认并取得完整基线后写入。读回核对手动组、成员、选择、模式和 TUN 状态。客户端未提供原子比较并切换，其他应用仍可能在读写之间调整节点。恢复前若发现选择不同会放弃写入。手动试用后通过 WebProbe 和 BoostEvidence 复测，避免将节点延迟当成 Mac 实际网页响应。两个目标可能受分流规则影响。
 - 单元及界面测试使用模拟服务，不改动真实代理。现场验证需在受信任的测试组进行，确认失败时能手动恢复。切换中强制退出或本机服务失联可能导致自动恢复不完整。
 
 ## 网络调优的验证范围
 
-- 智能提速使用三组 nettop 进程级收发计数，按子进程分别取两个时间段各方向的较低速率，再按应用合并。身份、归属或计数器发生异常时忽略该样本。筛选阈值见 [NetworkBoost.swift](../Sources/BreezeCore/NetworkBoost.swift)。在 10 分钟内可用同类连接的满载测速数据校准，无法证明期间一直连接同一路由器。
+- 网络提速使用三组 nettop 进程级收发计数，按子进程分别取两个时间段各方向的较低速率，再按应用合并。身份、归属或计数器发生异常时忽略该样本。筛选阈值见 [NetworkBoost.swift](../Sources/BreezeCore/NetworkBoost.swift)。在 10 分钟内可用同类连接的满载测速数据校准，无法证明期间一直连接同一路由器。
 - 预览脚本使用只读进程和模拟结果验证取消、确认时传输已结束、手动复测和结果清除。应用退出仅以本次请求确认退出的进程为准，每条重开记录仅关联一次退出事件。设备实测请先保存工作，并使用无重要任务的测试应用。
-- 复测时逐站比较三次耗时中位数。要求两个站点变化均超过 25 ms、基线的 10% 和前后两组绝对偏差中位数之和。混合代理、失败请求或不可比的路径不提供改善结论。结果仅描述当时样本。
+- 应用退出后的复测逐站比较三次耗时中位数。要求两个站点变化均超过 25 ms、基线的 10% 和前后两组绝对偏差中位数之和。混合代理、失败请求或不可比的路径不提供改善结论。结果仅描述当时样本。
 - WebProbe 仅请求两个固定 HTTPS 站点。每轮并行、各轮串行。会话不缓存响应、不保存 Cookie 或认证信息，禁止跟随重定向。系统的 DNS 缓存和代理继续生效。每个请求受 6 秒资源超时限制。
 - WebCheck 汇总成功样本的中位数，NetworkAssessment 结合首尾两次本机路径信息生成建议。网页耗时与 RSSI 等提示阈值为应用内的经验规则，不能单独定位故障。只有两站各出现至少两次解析错误、结果不超过 3 分钟、路径稳定、DNS 支持已确认、无代理且未观察到弱信号，网络页才允许发起管理员授权。刷新只复用已有固定维护命令。
 - 测试覆盖配对采样、中断、缺失读数、站点错误、连接类型变化、代理、进程身份与计数器重置、测速结果解析、子进程超时。单元测试不访问外网。界面预览不会启动大流量传输。

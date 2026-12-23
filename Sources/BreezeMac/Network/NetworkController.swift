@@ -17,7 +17,12 @@ final class NetworkController: ObservableObject {
     @Published private(set) var boostStage: String?
     @Published private(set) var actionNotes: [String] = []
     @Published private(set) var quitIDs = Set<UUID>()
+    @Published var quickRequested = false
+    @Published var quickReview: QuickReview?
+    @Published private(set) var quickResult: QuickSummary?
+    @Published private(set) var quickGrant: QuickGrant?
     let vpn: VPNRouteController
+    private let interfaceProbe: @Sendable () async -> LinkTraffic?
     private var capacity: LinkCapacity?
     typealias TrafficProbe = @MainActor () async throws -> [AppTrafficProbe.Row]
     private let traffic: TrafficProbe
@@ -31,6 +36,7 @@ final class NetworkController: ObservableObject {
     private let sample: (@escaping RoundUpdate) async throws -> NetworkAssessment
 
     init(vpn: VPNRouteController? = nil,
+         interfaceProbe: @escaping @Sendable () async -> LinkTraffic? = { await LinkTraffic.measure() },
          traffic: @escaping TrafficProbe = { try await AppTrafficProbe.sustained() },
          reviewTraffic: @escaping TrafficProbe = { try await AppTrafficProbe.read() },
          boostLink: @escaping () async -> NetworkLinkSnapshot = { await NetworkLinkProbe.collect() },
@@ -38,6 +44,7 @@ final class NetworkController: ObservableObject {
         try await NetworkController.check(progress: $0)
     }) {
         self.vpn = vpn ?? VPNRouteController()
+        self.interfaceProbe = interfaceProbe
         self.sample = sample
         self.traffic = traffic
         self.boostLink = boostLink
@@ -82,6 +89,7 @@ final class NetworkController: ObservableObject {
         updating = false
         let id = UUID()
         generation = id
+        quickResult = nil
         if !afterRefresh { message = nil }
         plan = nil
         actionNotes = []
@@ -122,6 +130,17 @@ final class NetworkController: ObservableObject {
 
     func cancel() {
         guard measuring else { return }
+        // A write may have landed. Let the transaction read back and recover
+        // before making another network change available.
+        if vpn.busy && VPNRouteController.changeInFlight {
+            if vpn.canCancel {
+                work?.cancel()
+                boostStage = "正在停止并核对线路"
+            }
+            return
+        }
+        quickReview = nil
+        quickResult = nil
         generation = UUID()
         work?.cancel()
         work = nil
@@ -144,6 +163,8 @@ final class NetworkController: ObservableObject {
         guard !busy else { return }
         previous = nil
         plan = nil
+        quickReview = nil
+        quickResult = nil
         actionNotes = []
         current = nil
         message = nil
@@ -225,13 +246,16 @@ extension NetworkController {
 
     /// Start and recheck share a measurement pipeline. A scan never has permission to quit.
     func boost(_ goal: NetworkGoal, speed: SpeedController,
-               reviewing id: UUID? = nil, selected: Set<pid_t> = []) {
-        guard !busy, !speed.busy, !speed.session.busy, MaintenanceSession.shared.running == nil else { return }
+               reviewing id: UUID? = nil, selected: Set<pid_t> = [], quick: Bool = false) {
+        guard !busy, !vpn.busy, !speed.busy, !speed.session.busy, quickReview == nil,
+              !quick || (id == nil && selected.isEmpty && visible),
+              MaintenanceSession.shared.running == nil else { return }
         let old = id == nil ? nil : plan
         guard id == old?.id, old == nil || old?.policy.goal == goal,
               selected.isEmpty || (old?.canAct == true && selected.count <= 3) else { return }
         let targets = old?.rows?.filter { selected.contains($0.id) } ?? []
         guard targets.count == selected.count else { return }
+        quickResult = nil
         refresh?.cancel()
         updating = false
         actionNotes = []
@@ -260,41 +284,53 @@ extension NetworkController {
                     }
                 }
                 boostStage = old == nil ? "正在分析持续传输" : "正在复测网页和应用流量"
-                // Observe the path across the full traffic window, not only the shorter HEAD checks.
-                let first = await boostLink()
-                try Task.checkCancellation()
-                async let observations = optionalTraffic()
-                let report = try await sample { [weak self] n in
-                    await self?.setRound(n, id: token)
-                }
-                let readings = await observations
-                let last = await boostLink()
-                try Task.checkCancellation()
-                guard generation == token else { return }
-                let consistent = !report.changed && NetworkAssessment.similar(first, report.link) &&
-                    NetworkAssessment.similar(report.link, last)
-                let policy = BoostPolicy(goal, link: report.link, capacity: consistent ? capacity : nil)
-                let ranked = readings?.filter { policy.relevant($0.rate) }.sorted {
-                    let a = policy.priority($0.rate), b = policy.priority($1.rate)
-                    return a == b ? $0.id < $1.id : a > b
-                }
-                let baseline = old?.linkConsistent == true ? old?.report : nil
-                let total = readings?.reduce(into: TrafficSample.Rate()) { total, row in
-                    total.received += row.rate.received
-                    total.sent += row.rate.sent
-                }
-                plan = NetworkBoostPlan(report: report, baseline: baseline, policy: policy, rows: ranked,
-                                        linkConsistent: consistent, closedCount: closed,
-                                        observed: total, priorObserved: old?.observed)
-                link = last
-                previous = baseline
-                current = report
+                let (measured, meter) = try await observe(goal, old: old, closed: closed, token: token,
+                                                          measureInterface: quick)
+                if quick { try await prepareQuick(measured, meter: meter, speed: speed, token: token) }
             } catch {
                 if generation == token, !Task.isCancelled {
                     message = "检测未完成，保留上次结果。可重新检测，已退出的应用可从下方重开。"
                 }
             }
         }
+    }
+
+    private func observe(_ goal: NetworkGoal, old: NetworkBoostPlan?, closed: Int,
+                         token: UUID, measureInterface: Bool) async throws -> (NetworkBoostPlan, LinkTraffic?) {
+        // Observe the path across the full traffic window, not only the shorter HEAD checks.
+        let first = await boostLink()
+        try Task.checkCancellation()
+        async let observations = optionalTraffic()
+        let probe = interfaceProbe
+        async let local: LinkTraffic? = measureInterface ? probe() : nil
+        let report = try await sample { [weak self] n in
+            await self?.setRound(n, id: token)
+        }
+        let readings = await observations
+        let meter = await local
+        let last = await boostLink()
+        try Task.checkCancellation()
+        guard generation == token else { throw CancellationError() }
+        let consistent = !report.changed && NetworkAssessment.similar(first, report.link) &&
+            NetworkAssessment.similar(report.link, last)
+        let policy = BoostPolicy(goal, link: report.link, capacity: consistent ? capacity : nil)
+        let ranked = readings?.filter { policy.relevant($0.rate) }.sorted {
+            let a = policy.priority($0.rate), b = policy.priority($1.rate)
+            return a == b ? $0.id < $1.id : a > b
+        }
+        let baseline = old?.linkConsistent == true ? old?.report : nil
+        let total = readings?.reduce(into: TrafficSample.Rate()) { total, row in
+            total.received += row.rate.received
+            total.sent += row.rate.sent
+        }
+        let result = NetworkBoostPlan(report: report, baseline: baseline, policy: policy, rows: ranked,
+                                linkConsistent: consistent, closedCount: closed,
+                                observed: total, priorObserved: old?.observed)
+        plan = result
+        link = last
+        previous = baseline
+        current = report
+        return (result, meter)
     }
 
     private func optionalTraffic() async -> [AppTrafficProbe.Row]? {
@@ -358,10 +394,178 @@ extension NetworkController {
             await speed.session.reopenOnly(targets)
             quitIDs.formIntersection(speed.session.reopenable.map(\.eventID))
             actionNotes = speed.session.messages
+            quickResult = nil
             message = "重开操作已结束，之前的检测结果仅供参考。"
             plan = nil
             previous = nil
             current = nil
+        }
+    }
+}
+
+extension NetworkController {
+    func forgetQuickGrant() { quickGrant = nil }
+
+    private func prepareQuick(_ measured: NetworkBoostPlan, meter: LinkTraffic?,
+                              speed: SpeedController, token: UUID) async throws {
+        let goal = measured.policy.goal
+        let report = measured.report
+        let path = report.link
+        let valid = measured.linkConsistent && report.difference(from: report) != nil && !path.weakSignal
+        let rows = valid && measured.canAct ? (measured.rows ?? []).filter {
+            QuickAppKey($0) != nil && AppTrafficProbe.reason($0, speed: speed) == nil
+        } : []
+        var available: VergeInventory?
+        let repeatTrial = vpn.canRepeat && goal == .browsing && quickGrant?.routes != nil
+        if valid, goal != .call, (!vpn.canUndo || repeatTrial), path.isExpensive != true, path.isConstrained != true {
+            boostStage = "核对可用的 VPN 策略组"
+            let method: RouteVerification = goal == .download ? .download : .interactive
+            if let state = await vpn.quickInventory(), method.allows(path, tunnel: state.tun) {
+                if !vpn.canUndo || quickGrant?.routes?.resolve(in: state) != nil { available = state }
+            }
+        }
+        try Task.checkCancellation()
+        guard generation == token, visible else { return }
+        quickResult = .initial(measured, meter: meter, inventory: available, pendingUndo: vpn.canUndo,
+                               choices: rows.count)
+        guard !rows.isEmpty || available?.groups.isEmpty == false else { return }
+        let review = QuickReview(id: measured.id, goal: goal, apps: rows, inventory: available)
+        if let allowed = quickGrant?.resolve(review) {
+            try await runQuick(review, targets: allowed.apps, route: allowed.route, speed: speed, token: token)
+        } else {
+            quickReview = review
+        }
+    }
+
+    func approveQuick(_ review: QuickReview, apps: Set<pid_t>, group: String?, nodes: [String],
+                      remember: Bool, speed: SpeedController) {
+        guard !busy, !vpn.busy, visible, !speed.busy, !speed.session.busy,
+              quickReview?.id == review.id, review.id == plan?.id, apps.count <= 3,
+              MaintenanceSession.shared.running == nil else { return }
+        let targets = review.apps.filter { apps.contains($0.id) }
+        guard targets.count == apps.count else { return }
+        var choice: RouteChoice?
+        if let group {
+            guard let inventory = review.inventory,
+                  let selected = inventory.groups.first(where: { $0.name == group }),
+                  let route = RouteChoice(inventory: inventory, group: selected, candidates: nodes)
+            else { return }
+            choice = route
+        }
+        guard !targets.isEmpty || choice != nil else { return }
+        quickGrant = remember && review.goal != .download
+            ? QuickGrant(goal: review.goal, apps: Set(targets.compactMap(QuickAppKey.init)),
+                         routes: choice.map(QuickRouteGrant.init))
+            : nil
+        quickReview = nil
+        round = 0
+        let token = UUID()
+        generation = token
+        boostStage = "复核已允许的项目"
+        work = Task {
+            defer {
+                if token == generation {
+                    round = nil
+                    boostStage = nil
+                    work = nil
+                }
+            }
+            do {
+                try await runQuick(review, targets: targets, route: choice, speed: speed, token: token)
+            } catch {
+                if token == generation && !Task.isCancelled {
+                    quickResult?.title = "复测未完成"
+                    quickResult?.detail = "请检查连接。已确认退出的应用可在下方重开。"
+                }
+            }
+        }
+    }
+
+    func declineQuick() {
+        quickReview = nil
+        quickResult?.title = "本轮仅检测"
+        quickResult?.detail = "没有退出应用或更换线路。可用下方工具手动调整。"
+    }
+
+    private func runQuick(_ review: QuickReview, targets: [AppTrafficProbe.Row], route: RouteChoice?,
+                          speed: SpeedController, token: UUID) async throws {
+        try Task.checkCancellation()
+        guard generation == token, visible, let initial = plan, initial.id == review.id,
+              !speed.busy, !speed.session.busy, !vpn.busy, MaintenanceSession.shared.running == nil,
+              (0...90).contains(Date().timeIntervalSince(initial.report.check.date)) else {
+            quickResult?.title = "检测结果已失效"
+            quickResult?.detail = "当前任务繁忙或采样已超过 90 秒，请重新加速。"
+            return
+        }
+        var closed = 0
+        if !targets.isEmpty {
+            closed = try await release(targets, plan: initial, speed: speed)
+            try Task.checkCancellation()
+            if closed > 0 {
+                boostStage = "复测释放带宽后的网络"
+                let (_, meter) = try await observe(review.goal, old: initial, closed: closed, token: token,
+                                                   measureInterface: true)
+                quickResult?.meter = meter
+            }
+        }
+        let prefix = closed > 0 ? "已退出 \(closed) 个应用。" : ""
+        quickResult?.applied = closed > 0
+        quickResult?.title = closed > 0 ? "已退出 \(closed) 个持续占网的应用" : "已保留当前应用"
+        quickResult?.detail = closed > 0 ? "网页复测结果见下方。可重新打开本次退出的应用。" : "应用占用已下降、受到保护或暂时无法核实。"
+        guard let route else { return }
+        let active = await boostLink()
+        try Task.checkCancellation()
+        guard generation == token, visible, (!vpn.canUndo || vpn.canRepeat), !vpn.busy, !speed.busy, !speed.session.busy,
+              MaintenanceSession.shared.running == nil,
+              NetworkAssessment.similar(initial.report.link, active), active.isExpensive != true,
+              active.isConstrained != true, review.verification.allows(active, tunnel: route.tun),
+              let valid = plan, valid.linkConsistent, valid.report.difference(from: valid.report) != nil else {
+            quickResult?.title = "已跳过自动选线"
+            quickResult?.detail = prefix + "网络状态或任务发生变化，请确认连接稳定后再试。"
+            return
+        }
+        do {
+            let result = try await vpn.optimize(route, verification: review.verification) { [weak self] text in
+                guard let self, self.generation == token else { return }
+                self.boostStage = text
+            }
+            guard generation == token else { return }
+            guard let result else {
+                quickResult?.title = "保留当前线路"
+                quickResult?.detail = prefix + "候选节点没有稳定优势或样本不足，未尝试切换。"
+                return
+            }
+            // All pre-change capacity and app rankings refer to the old route.
+            capacity = nil
+            plan = nil
+            current = nil
+            previous = nil
+            link = nil
+            quickResult?.meter = nil
+            switch result.status {
+            case .retained:
+                quickResult?.applied = true
+                quickResult?.title = review.goal == .download ? "已保留下载更快的线路" : "已保留网页响应更快的线路"
+                quickResult?.detail = prefix + "已通过本机复测。可在「VPN 线路优选」恢复原节点。"
+            case .restored:
+                quickResult?.title = "已恢复原线路"
+                quickResult?.detail = prefix + "未验证到稳定改善。下方列出试用时的结果。"
+            case .unconfirmed:
+                quickResult?.title = "请在 Clash Verge 核对线路"
+                quickResult?.detail = prefix + "无法确认当前节点。请检查原组和原节点。"
+            }
+            if visible {
+                link = await boostLink()
+            }
+        } catch {
+            guard generation == token else { return }
+            if Task.isCancelled {
+                quickResult?.title = "已停止选线"
+                quickResult?.detail = prefix + "没有继续请求切换节点。"
+                return
+            }
+            quickResult?.title = "本次未切换线路"
+            quickResult?.detail = prefix + ((error as? LocalizedError)?.errorDescription ?? "未能取得可用的测速结果，请稍后再试。")
         }
     }
 }

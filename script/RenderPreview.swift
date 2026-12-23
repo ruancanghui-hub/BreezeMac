@@ -16,7 +16,10 @@ private final class PreviewWindow: NSWindow {
         let vpn = VPNRouteController(service: localRoutes,
                                      link: { PreviewRoutes.link },
                                      sample: { await localRoutes.report() })
-        let network = NetworkController(vpn: vpn, traffic: { example.rows() }, reviewTraffic: { [] },
+        let network = NetworkController(vpn: vpn,
+                                        interfaceProbe: { LinkTraffic(receivedBps: 800_000, sentBps: 330_000,
+                                                                      errors: 0, category: "本机测试", tunnelActive: true) },
+                                        traffic: { example.rows() }, reviewTraffic: { [] },
                                         boostLink: { example.link }) { progress in
             await progress(1)
             try await Task.sleep(for: .milliseconds(120))
@@ -104,6 +107,46 @@ private final class PreviewWindow: NSWindow {
                     precondition(vpn.manual.count == 2)
                     vpn.finish()
                     precondition(vpn.manual.isEmpty && vpn.outcome == nil)
+                    func settleQuick() async throws {
+                        for _ in 0..<300 where store.network.busy { try await Task.sleep(for: .milliseconds(10)) }
+                        precondition(!store.network.busy && !vpn.busy)
+                    }
+                    // Never invoke the controller for real. Missing web samples are not an improvement.
+                    store.network.boost(.browsing, speed: store.speed, quick: true)
+                    try await settleQuick()
+                    precondition(store.network.quickReview == nil && store.network.quickResult?.applied == false)
+                    store.network.clear()
+                    example.delay = 640
+                    store.network.quickRequested = true
+                    try await Task.sleep(for: .milliseconds(160))
+                    try await settleQuick()
+                    guard let review = store.network.quickReview, let group = review.inventory?.groups.first else { exit(13) }
+                    precondition(review.apps.isEmpty && !vpn.canUndo)
+                    try await capture("one-click-review-fixture")
+                    store.network.approveQuick(review, apps: [], group: group.name,
+                                               nodes: Array(group.nodes.dropFirst()), remember: true, speed: store.speed)
+                    try await settleQuick()
+                    precondition(store.network.quickGrant != nil && vpn.outcome?.status == .retained)
+                    try await capture("one-click-result-fixture")
+                    // A repeated click compares the approved set without losing the previous undo button.
+                    store.network.boost(.browsing, speed: store.speed, quick: true)
+                    try await settleQuick()
+                    precondition(store.network.quickReview == nil && vpn.canUndo)
+                    precondition(store.network.quickResult?.title == "保留当前线路")
+                    vpn.undo()
+                    try await settle()
+                    store.network.boost(.browsing, speed: store.speed, quick: true)
+                    try await settleQuick()
+                    precondition(store.network.quickReview == nil && vpn.outcome?.status == .retained)
+                    vpn.undo()
+                    try await settle()
+                    store.network.forgetQuickGrant()
+                    store.network.boost(.call, speed: store.speed, quick: true)
+                    try await settleQuick()
+                    precondition(store.network.quickReview == nil && !vpn.canUndo && store.network.quickGrant == nil)
+                    store.network.clear()
+                    vpn.finish()
+                    example.delay = nil
                     store.network.start()
                     store.network.cancel()
                     precondition(store.network.current == nil && !store.network.busy)
@@ -218,7 +261,12 @@ private final class PreviewWindow: NSWindow {
                 try rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name + ".png"))
                 print("Rendered", name, hosted.bounds.size)
             }
-            try await panel(MonitorMenu(store: store, monitor: store.monitor), name: "menu", size: .init(width: 320, height: 375))
+            let fake = try await PreviewRoutes().inventory()
+            let review = QuickReview(id: UUID(), goal: .browsing, apps: [], inventory: fake)
+            try await panel(QuickReviewSheet(review: review, model: store.network, speed: store.speed,
+                                             session: store.speed.session), name: "approval-fixture",
+                            size: .init(width: 555, height: 449))
+            try await panel(MonitorMenu(store: store, monitor: store.monitor), name: "menu", size: .init(width: 320, height: 425))
             try await panel(Preferences(store: store), name: "settings", size: .init(width: 540, height: 596))
             try await panel(FeatureSearch(store: store, close: {}), name: "search", size: .init(width: 360, height: 387))
             try await panel(BrowserCareView(), name: "browser", size: .init(width: 700, height: 560))

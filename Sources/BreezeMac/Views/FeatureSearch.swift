@@ -63,7 +63,7 @@ struct FeatureSearch: View {
         items += (Kind.cleaning + Kind.files + [.privacy]).map { .kind($0) }
         return items.filter {
             if case .kind = $0, store.busy { return false }
-            let aliases = $0 == .page(.network) ? " wifi VPN vpn TUN Clash Verge 线路优选 节点 分流 网络智能提速 网络提速 网络加速 视频会议 下载 断网 代理 带宽 占网 网卡 上网慢" : ""
+            let aliases = $0 == .page(.network) ? " wifi VPN vpn TUN Clash Verge 线路优选 节点 分流 网络智能提速 一键智能加速 一键网络加速 网络提速 网络加速 视频会议 下载 断网 代理 带宽 占网 网卡 上网慢" : ""
             return term.isEmpty || ($0.name + " " + $0.subtitle + aliases).localizedCaseInsensitiveContains(term)
         }
     }

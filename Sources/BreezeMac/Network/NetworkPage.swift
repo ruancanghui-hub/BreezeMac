@@ -26,13 +26,27 @@ struct NetworkPage: View {
         .onChange(of: vpn.busy) { _, active in
             if !active && model.link == nil { model.readLink() }
         }
-        .onAppear { model.enter() }
+        .onAppear { model.enter(); runRequested() }
+        .onChange(of: model.quickRequested) { _, _ in runRequested() }
+        .sheet(item: $model.quickReview) { review in
+            QuickReviewSheet(review: review, model: model, speed: speed, session: speed.session).tint(.breeze)
+        }
         .onDisappear { model.leave() }
+    }
+
+    private func runRequested() {
+        guard model.quickRequested else { return }
+        model.quickRequested = false
+        guard !blocked, !model.busy, !speed.busy, !speed.session.busy else { return }
+        model.boost(model.goal, speed: speed, quick: true)
     }
 
     private var panels: some View {
         VStack(alignment: .leading, spacing: 16) {
             hero.id("networkTop")
+            if let meter = model.quickResult?.meter, !model.measuring {
+                QuickMeterView(meter: meter)
+            }
             if let message = model.message {
                 Label(message, systemImage: "info.circle").font(.callout).foregroundStyle(Color.subtle)
             }
@@ -78,6 +92,7 @@ struct NetworkPage: View {
         if let round = model.round {
             return round == 0 ? "正在读取网络状态" : "正在检测 · 第 \(round) 轮 / \(WebCheck.rounds)"
         }
+        if let summary = model.quickResult { return summary.title }
         if let plan = model.plan, !plan.linkConsistent { return "网络状态已变化" }
         if let evidence = model.plan?.evidence { return evidence.rawValue }
         if let plan = model.plan, plan.canAct, let rows = plan.rows, !rows.isEmpty {
@@ -87,7 +102,15 @@ struct NetworkPage: View {
     }
 
     private var guidance: String {
-        if model.busy { return "请保持当前连接。停止后，不会再发送新的退出请求。" }
+        if model.busy { return "请保持当前连接。只会处理已允许的项目。" }
+        if let summary = model.quickResult { return summary.detail }
+        if model.current == nil {
+            switch model.goal {
+            case .browsing: return "检查本机带宽和 VPN 线路，优先缩短网页等待时间。"
+            case .call: return "优先释放上传带宽，会议期间保持当前 VPN 节点。"
+            case .download: return "排查后台下载，获准后用实际下载速度验证 VPN 线路。"
+            }
+        }
         if let plan = model.plan {
             if !plan.linkConsistent { return "请在连接稳定后重新检测。本次不会建议退出应用。" }
             if plan.evidence != nil { return "对比两站网页响应中位数。站点负载、缓存和信号变化也会影响结果。" }
@@ -114,16 +137,20 @@ struct NetworkPage: View {
                 HStack(spacing: 12) {
                     if model.measuring {
                         ProgressView().controlSize(.small)
-                        Button("停止检测") { model.cancel() }.buttonStyle(SoftButtonStyle())
+                        if vpn.busy && VPNRouteController.changeInFlight && !vpn.canCancel {
+                            Text("正在核对线路，请稍候").font(.callout)
+                        } else {
+                            Button("停止") { model.cancel() }.buttonStyle(SoftButtonStyle())
+                        }
                     } else if model.repairing {
                         ProgressView().controlSize(.small)
                         Text("请在 macOS 授权窗口中确认。").font(.callout)
                     } else {
-                        Button { model.boost(model.goal, speed: speed) } label: {
-                            Label(model.plan == nil ? "智能提速" : "重新分析", systemImage: "bolt.fill")
+                        Button { model.boost(model.goal, speed: speed, quick: true) } label: {
+                            Label("一键智能加速", systemImage: "bolt.fill")
                                 .frame(minHeight: 38)
                         }.buttonStyle(AccentButtonStyle()).disabled(blocked || speed.busy || speed.session.busy)
-                            .help("测量两段应用流量和网页响应。只在手动勾选并确认后退出应用。")
+                            .help("检查网卡、应用与 VPN，按允许范围加速并验证。快捷键 ⇧⌘0。")
                         Button("仅测网页") { model.start() }.buttonStyle(SoftButtonStyle()).disabled(blocked)
                         if let report = model.current, let link = model.link, report.canRefreshDNS(on: link) {
                             Button("刷新 DNS 并复测…") { confirmDNS = true }
@@ -131,9 +158,17 @@ struct NetworkPage: View {
                         }
                     }
                 }.padding(.top, 4)
-                Text("每轮向 Apple 和 Microsoft 各请求 3 次响应头。退出应用前会请你确认。")
-                    .font(.system(size: 12)).foregroundStyle(Color.subtle)
-                    .help("HTTPS HEAD · www.apple.com 和 www.microsoft.com，不跟随跳转，不使用浏览器 Cookie。")
+                HStack(spacing: 10) {
+                    if let grant = model.quickGrant {
+                        Text("已记住「\(grant.goal.rawValue)」授权 · 仅本次运行")
+                        Button("清除授权") { model.forgetQuickGrant() }.buttonStyle(.link)
+                            .disabled(model.busy || vpn.busy)
+                    } else {
+                        Text("Apple 和 Microsoft 各测 3 次。首次更改前请你确认。")
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(Color.subtle)
+                .help("使用 HTTPS 请求响应头。仅经允许后试用候选线路或请求应用正常退出。")
             }
             Spacer(minLength: 0)
             SignalArtwork(measuring: model.measuring)

@@ -89,7 +89,7 @@ struct VPNRoutePanel: View {
                 vpn.undo()
             }.disabled(disabled)
         } message: {
-            Text("将恢复「\(vpn.outcome?.receipt.choice.group.current ?? "")」。若当前选择已改变，将保留你的新选择。")
+            Text("将恢复「\(vpn.undoReceipt?.choice.group.current ?? "")」。若当前选择已改变，将保留你的新选择。")
         }
         .alert("结束本次对比？", isPresented: $forgetting) {
             Button("取消", role: .cancel) {}
@@ -104,7 +104,7 @@ struct VPNRoutePanel: View {
         if let result = vpn.outcome {
             switch result.status {
             case .retained: return "已保留新节点，可在本次运行期间恢复。"
-            case .restored: return "未确认两站都更快，已恢复原节点。"
+            case .restored: return "未确认改善，已恢复试用前的节点。"
             case .unconfirmed: return "恢复未确认，请在 Clash Verge 中核对节点。"
             }
         }
@@ -234,11 +234,20 @@ struct VPNRoutePanel: View {
         let receipt = result.receipt
         Text("原节点「\(receipt.choice.group.current)」  →  试用「\(receipt.selected)」")
             .font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+        if let old = result.priorMbps {
+            HStack {
+                Text("下载速度 · Mbps")
+                Spacer()
+                Text(String(format: "%.1f", old))
+                Image(systemName: "arrow.right").foregroundStyle(Color.subtle)
+                Text(result.trialMbps.map { String(format: "%.1f", $0) } ?? "—").fontWeight(.semibold)
+            }.font(.callout).monospacedDigit()
+        }
         if let after = result.after { response(result.before, after) }
         else { Text("未取得完整的切换后结果。").foregroundStyle(Color.subtle) }
         if vpn.canUndo {
             HStack {
-                Text("恢复记录仅在本次运行期间有效。").font(.callout).foregroundStyle(Color.subtle)
+                Text("可恢复到「\(vpn.undoReceipt?.choice.group.current ?? "")」· 仅本次运行").lineLimit(1).truncationMode(.middle).font(.callout).foregroundStyle(Color.subtle)
                 Spacer()
                 Button("结束对比") { forgetting = true }.buttonStyle(.link)
                 Button("恢复原节点…") { undoing = true }.buttonStyle(SoftButtonStyle())

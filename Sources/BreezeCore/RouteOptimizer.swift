@@ -38,22 +38,31 @@ public struct RoutePlan: Sendable {
     public let trials: [RouteTrial]
     public let link: NetworkLinkSnapshot
     let completed: Date
+    public internal(set) var verification: RouteVerification = .manual
 
     public var recommended: RouteTrial? {
         guard let baseline = trials.first(where: { $0.name == choice.group.current }) else { return nil }
+        if verification == .download {
+            return RouteTrial.downloadCandidate(current: baseline, alternatives: trials)
+        }
+        if verification == .interactive {
+            return RouteTrial.quickRecommendation(current: baseline, alternatives: trials)
+        }
         return RouteTrial.recommendation(current: baseline, alternatives: trials)
     }
 
     public var canTry: Bool {
-        recommended != nil && (choice.tun == true || link.proxyEnabled == true) &&
-        link.status == .connected && !link.weakSignal && link.interface != .unknown &&
-        link.interface != .other && link.supportsDNS != false
+        recommended != nil && verification.allows(link, tunnel: choice.tun)
     }
 }
 
 public struct RouteReceipt: Sendable {
     public let choice: RouteChoice
     public let selected: String
+
+    public func stillSelected(in inventory: VergeInventory) -> Bool {
+        choice.matches(inventory, expected: selected)
+    }
 }
 
 public struct RouteOutcome: Sendable {
@@ -62,6 +71,9 @@ public struct RouteOutcome: Sendable {
     public let receipt: RouteReceipt
     public let before: NetworkAssessment
     public let after: NetworkAssessment?
+    public let verification: RouteVerification
+    public let priorMbps: Double?
+    public let trialMbps: Double?
 }
 
 /// No persistent history. The user chooses the alternatives and separately
@@ -81,13 +93,16 @@ public struct RouteOptimizer: Sendable {
     }
     public enum Phase: Sendable { case baseline, switching, checking, restoring }
 
+    private let download: @Sendable () async throws -> Double
     private let service: any RouteService
     private let link: @Sendable () async -> NetworkLinkSnapshot
     private let check: @Sendable () async throws -> NetworkAssessment
 
     public init(service: any RouteService,
                 link: @escaping @Sendable () async -> NetworkLinkSnapshot,
+                download: @escaping @Sendable () async throws -> Double = { try await LoadedQualityTest.downloadCheck() },
                 check: @escaping @Sendable () async throws -> NetworkAssessment) {
+        self.download = download
         self.service = service
         self.link = link
         self.check = check
@@ -96,7 +111,7 @@ public struct RouteOptimizer: Sendable {
     public func inventory() async throws -> VergeInventory { try await service.inventory() }
 
     /// Test the same site at the same time on at most four nodes. Alternate target order.
-    public func measure(_ choice: RouteChoice,
+    public func measure(_ choice: RouteChoice, verification: RouteVerification = .manual,
                         progress: @Sendable (Int) async -> Void = { _ in }) async throws -> RoutePlan {
         try Task.checkCancellation()
         let start = await link()
@@ -133,7 +148,7 @@ public struct RouteOptimizer: Sendable {
         let trials = names.indices.map {
             RouteTrial(name: names[$0], apple: samples[$0][.apple] ?? [], microsoft: samples[$0][.microsoft] ?? [])
         }
-        return RoutePlan(choice: choice, trials: RouteTrial.ranked(trials), link: end, completed: Date())
+        return RoutePlan(choice: choice, trials: RouteTrial.ranked(trials), link: end, completed: Date(), verification: verification)
     }
 
     private func requireFresh(_ plan: RoutePlan) throws {
@@ -150,6 +165,18 @@ public struct RouteOptimizer: Sendable {
         guard plan.canTry, let candidate = plan.recommended,
               choice.candidates.contains(candidate.name) else { throw Failure.unavailable }
         await phase(.baseline)
+        var priorMbps: Double?
+        var trialMbps: Double?
+        if plan.verification == .download {
+            let active = await link()
+            guard NetworkAssessment.similar(active, plan.link),
+                  plan.verification.allows(active, tunnel: choice.tun),
+                  choice.matches(try await inventory(), expected: choice.group.current)
+            else { throw Failure.changed }
+            priorMbps = try await download()
+            guard let priorMbps, priorMbps.isFinite, priorMbps > 0 else { throw Failure.unreliable }
+            try Task.checkCancellation()
+        }
         let before = try await check()
         guard !before.changed, NetworkAssessment.similar(plan.link, before.link), !before.link.weakSignal,
               before.difference(from: before) != nil else { throw Failure.unreliable }
@@ -169,10 +196,25 @@ public struct RouteOptimizer: Sendable {
             let sample = try await check()
             after = sample
             try Task.checkCancellation()
-            if BoostEvidence.compare(before: before, after: sample) == .improved,
+            if plan.verification == .download {
+                guard sample.difference(from: before) != nil,
+                      plan.verification.allows(sample.link, tunnel: choice.tun),
+                      choice.matches(try await inventory(), expected: receipt.selected)
+                else { throw Failure.changed }
+                let active = await link()
+                guard NetworkAssessment.similar(sample.link, active),
+                      plan.verification.allows(active, tunnel: choice.tun) else { throw Failure.changed }
+                try Task.checkCancellation()
+                trialMbps = try await download()
+                let end = await link()
+                guard NetworkAssessment.similar(sample.link, end),
+                      plan.verification.allows(end, tunnel: choice.tun) else { throw Failure.changed }
+            }
+            if plan.verification.accepts(before, sample, tunnel: choice.tun, oldMbps: priorMbps, newMbps: trialMbps),
                choice.matches(try await inventory(), expected: receipt.selected) {
                 try Task.checkCancellation()
-                return .init(status: .retained, receipt: receipt, before: before, after: sample)
+                return .init(status: .retained, receipt: receipt, before: before, after: sample,
+                             verification: plan.verification, priorMbps: priorMbps, trialMbps: trialMbps)
             }
         } catch {
             // A lost response does not tell us whether a selector write reached the service.
@@ -180,7 +222,8 @@ public struct RouteOptimizer: Sendable {
         await phase(.restoring)
         // Cancellation of the measurement must not cancel the cleanup read-back.
         let restored = await Task { (try? await restore(receipt)) != nil }.value
-        return .init(status: restored ? .restored : .unconfirmed, receipt: receipt, before: before, after: after)
+        return .init(status: restored ? .restored : .unconfirmed, receipt: receipt, before: before, after: after,
+                     verification: plan.verification, priorMbps: priorMbps, trialMbps: trialMbps)
     }
 
     /// Never overwrite an intervening manual change, even during auto-recovery.

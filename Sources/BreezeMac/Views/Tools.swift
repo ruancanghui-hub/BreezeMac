@@ -79,7 +79,7 @@ struct Toolbox: View {
 
     private var sections: [Grouping] {
         let everyday: [Tool] = [
-            Tool(title: "网络调优", detail: "智能提速、视频会议与网速检测", icon: "wifi", color: .breeze) {
+            Tool(title: "网络调优", detail: "一键智能加速、VPN 选线与测速", icon: "wifi", color: .breeze) {
                 store.page = .network
             },
             Tool(title: "浏览器标签整理", detail: "查找重复网页，暂存 Chrome 标签", icon: "rectangle.on.rectangle", color: .ocean) {

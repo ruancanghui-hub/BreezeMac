@@ -26,8 +26,68 @@ import Foundation
     }
 
     var busy: Bool { progress != nil }
+
+    /// Quick comparisons use the same service and undo receipt as the manual panel.
+    /// Only inventory is read before the user approves routing through any alternatives.
+    func quickInventory() async -> VergeInventory? {
+        guard !busy, let list = try? await optimizer.inventory() else { return nil }
+        if canUndo {
+            guard canRepeat, undoReceipt?.stillSelected(in: list) == true else { return nil }
+        }
+        return list
+    }
+
+    func optimize(_ choice: RouteChoice, verification: RouteVerification,
+                  stage: @escaping @MainActor (String) -> Void) async throws -> RouteOutcome? {
+        guard !busy, verification != .manual else { throw RouteOptimizer.Failure.changed }
+        let prior = undoReceipt
+        if let prior {
+            guard canRepeat, prior.choice.group.name == choice.group.name,
+                  prior.selected == choice.group.current, prior.stillSelected(in: try await optimizer.inventory())
+            else { throw RouteOptimizer.Failure.changed }
+        }
+        reset()
+        progress = "正在比较已允许的线路"
+        defer {
+            Self.changeInFlight = false
+            progress = nil
+            cancellable = false
+        }
+        let trial = try await optimizer.measure(choice, verification: verification) { step in
+            await stage("比较已允许的线路 · \(step)/6")
+        }
+        try Task.checkCancellation()
+        guard trial.canTry else { return nil }
+        Self.changeInFlight = true
+        let result = try await optimizer.tryRecommended(trial) { [weak self] state in
+            await self?.showQuickPhase(state, verification: verification, stage: stage)
+        }
+        previousReceipt = result.status == .restored ? prior : nil
+        outcome = result
+        return result
+    }
+
+    private func showQuickPhase(_ phase: RouteOptimizer.Phase, verification: RouteVerification,
+                                stage: @MainActor (String) -> Void) {
+        setPhase(phase)
+        if case .checking = phase { cancellable = true }
+        if case .restoring = phase { cancellable = false }
+        if verification == .download {
+            if case .baseline = phase { progress = "测量原线路下载速度与响应" }
+            if case .checking = phase { progress = "验证新线路下载速度与响应" }
+        }
+        stage(progress ?? "正在验证")
+    }
     var canCancel: Bool { busy && cancellable }
-    var canUndo: Bool { outcome.map { $0.status != .restored } ?? false }
+    private var previousReceipt: RouteReceipt?
+    var undoReceipt: RouteReceipt? {
+        guard let outcome else { return nil }
+        return outcome.status == .restored ? previousReceipt : outcome.receipt
+    }
+    var canUndo: Bool { undoReceipt != nil }
+    var canRepeat: Bool {
+        canUndo && outcome?.status != .unconfirmed && outcome?.verification == .interactive
+    }
 
     private func perform(_ activity: String, changing: Bool = false,
                          work: @escaping @MainActor () async throws -> Void) {
@@ -154,17 +214,19 @@ import Foundation
     }
 
     func undo() {
-        guard !busy, canUndo, let outcome else { return }
+        guard !busy, let receipt = undoReceipt else { return }
         perform("正在核对并恢复原节点", changing: true) { [self] in
-            try await optimizer.restore(outcome.receipt)
+            try await optimizer.restore(receipt)
             self.outcome = nil
-            message = "已确认恢复到「\(outcome.receipt.choice.group.current)」。"
+            previousReceipt = nil
+            message = "已确认恢复到「\(receipt.choice.group.current)」。"
         }
     }
 
     /// Drop only the in-memory undo receipt. Never change nodes on dismissal.
     func finish() {
         guard !busy else { return }
+        previousReceipt = nil
         outcome = nil
         reset()
     }

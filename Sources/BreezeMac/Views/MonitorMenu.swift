@@ -40,6 +40,12 @@ struct MonitorMenu: View {
                     if !store.busy { store.start(.smart) }
                 }.buttonStyle(AccentButtonStyle())
             }
+            Button {
+                navigate(.network)
+                store.network.quickRequested = true
+            } label: {
+                Label("一键网络加速", systemImage: "wifi").frame(maxWidth: .infinity)
+            }.buttonStyle(SoftButtonStyle()).help("打开网络调优，按当前场景检查和加速。")
             Divider()
             Toggle("高负载时切换菜单栏图标", isOn: $alerts).font(.callout).toggleStyle(.switch)
                 .controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)

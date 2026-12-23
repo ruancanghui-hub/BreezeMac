@@ -4,6 +4,18 @@ import BreezeCore
 @main
 enum BreezeEntry {
     @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().first == "--link-traffic" {
+            Task {
+                guard let usage = await LinkTraffic.measure() else {
+                    print("未能读取稳定的本机网卡计数。")
+                    exit(2)
+                }
+                print(String(format: "本机网卡用量 · 接收 %.3f Mbps · 发送 %.3f Mbps · 新增错误 %d",
+                             usage.receivedBps * 8 / 1e6, usage.sentBps * 8 / 1e6, usage.errors))
+                exit(0)
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.dropFirst().first == "--vpn-check" {
             Task {
                 do {
@@ -125,6 +137,11 @@ struct BreezeMacApp: App {
                     .keyboardShortcut("r").disabled(store.busy)
                 Button("智能提速") { store.diagnose() }
                     .keyboardShortcut("b", modifiers: [.command, .shift])
+                Button("一键网络加速") {
+                    store.page = .network
+                    store.network.quickRequested = true
+                    NSApp.activate(ignoringOtherApps: true)
+                }.keyboardShortcut("0", modifiers: [.command, .shift])
                 Button("停止扫描") { store.cancel() }
                     .keyboardShortcut(".").disabled(store.active == nil)
                 Divider()

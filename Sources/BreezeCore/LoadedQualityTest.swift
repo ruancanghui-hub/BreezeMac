@@ -17,6 +17,16 @@ public final class LoadedQualityTest {
         return parsed
     }
 
+    /// Explicit, non-metered download trials only. Older systems may omit the result.
+    public static func downloadCheck() async throws -> Double {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/networkQuality")
+        child.arguments = ["-u", "-M", "12", "-c"]
+        let sample = try await LoadedQualityTest(process: child, timeout: .seconds(17)).measure()
+        guard let value = sample.downloadMbps, value.isFinite, value > 0 else { throw Failure.incomplete }
+        return value
+    }
+
     public convenience init() {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/usr/bin/networkQuality")

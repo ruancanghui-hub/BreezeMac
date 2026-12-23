@@ -57,4 +57,46 @@ final class RouteTrialTests: XCTestCase {
         XCTAssertEqual(RouteTrial.ranked(trials), [a, b, noisy, partial])
         XCTAssertEqual(RouteTrial.recommendation(current: steady("Current", 300, 400), alternatives: trials), a)
     }
+
+    func testQuickTrialAllowsStrongOneSiteBenefitWithoutChangingManualPolicy() {
+        let current = steady("Current", 350, 130)
+        let candidate = steady("Faster", 200, 132)
+        XCTAssertNil(RouteTrial.recommendation(current: current, alternatives: [candidate]))
+        XCTAssertEqual(RouteTrial.quickRecommendation(current: current, alternatives: [candidate]), candidate)
+    }
+
+    func testQuickTrialRanksNetSavingsThenBalancedImprovement() {
+        let current = steady("Current", 300, 300)
+        let uneven = steady("A", 100, 300), balanced = steady("B", 200, 200)
+        let fastButNoisy = RouteTrial(name: "C", apple: [155, 180, 205], microsoft: [155, 180, 205])
+        for choices in [[uneven, balanced, fastButNoisy], [fastButNoisy, balanced, uneven]] {
+            XCTAssertEqual(RouteTrial.quickRecommendation(current: current, alternatives: choices), balanced)
+        }
+    }
+
+    func testQuickTrialRequiresMaterialSavingsAfterTypicalVariation() {
+        let current = RouteTrial(name: "Current", apple: [285, 300, 315], microsoft: [285, 300, 315])
+        let overlapping = RouteTrial(name: "Overlap", apple: [238, 250, 262], microsoft: [238, 250, 262])
+        let clear = RouteTrial(name: "Clear", apple: [227, 240, 253], microsoft: [227, 240, 253])
+        XCTAssertNil(RouteTrial.quickRecommendation(current: current, alternatives: [overlapping]))
+        XCTAssertEqual(RouteTrial.quickRecommendation(current: current, alternatives: [clear]), clear)
+        XCTAssertNil(RouteTrial.quickRecommendation(current: steady("A", 140, 140),
+                                                     alternatives: [steady("B", 120, 120)]))
+        XCTAssertNil(RouteTrial.quickRecommendation(current: steady("A", 800, 800),
+                                                     alternatives: [steady("B", 720, 720)]))
+    }
+
+    func testQuickTrialRejectsRegressionsSpikesAndMissingDataOnEitherSide() {
+        let current = steady("Current", 500, 100)
+        let worse = steady("Slow other site", 100, 115)
+        XCTAssertNil(RouteTrial.quickRecommendation(current: current, alternatives: [
+            worse, steady("Current", 1, 1), steady("", 1, 1)
+        ]))
+        let invalid: [[Int?]] = [[100, 100, 2000], [77, 100, 123], [100, nil, 100], [100, 0, 100]]
+        for samples in invalid {
+            let unstable = RouteTrial(name: "Unstable", apple: samples, microsoft: [95, 95, 95])
+            XCTAssertNil(RouteTrial.quickRecommendation(current: current, alternatives: [unstable]))
+            XCTAssertNil(RouteTrial.quickRecommendation(current: unstable, alternatives: [steady("Fast", 10, 10)]))
+        }
+    }
 }
