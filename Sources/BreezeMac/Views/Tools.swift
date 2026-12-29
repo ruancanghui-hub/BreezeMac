@@ -106,7 +106,14 @@ struct Toolbox: View {
         let groups = [
             Grouping(id: .everyday, items: everyday),
             Grouping(id: .files, items: tools(Kind.files)),
-            Grouping(id: .cleanup, items: tools(Kind.cleaning)),
+            Grouping(id: .cleanup, items: [
+                Tool(title: "创作与开发缓存", detail: "定向清理媒体渲染和开发工具旧缓存", icon: "film.stack.fill", color: .iris) {
+                    store.openTargetedCaches()
+                },
+                Tool(title: "构建清理", detail: "清理 Flutter、Xcode 和 Dart 构建缓存", icon: "hammer.fill", color: .mintLeaf) {
+                    store.openBuildCache()
+                }
+            ] + tools(Kind.cleaning)),
             Grouping(id: .management, items: tools([.space, .application, .privacy, .threat]))
         ]
         return groups.compactMap { group in
@@ -205,6 +212,14 @@ struct Preferences: View {
             Section("菜单栏") {
                 Toggle("显示实时监控", isOn: $menu)
                 Toggle("高负载时切换菜单栏图标", isOn: $alerts).disabled(!menu)
+            }
+            Section {
+                Toggle("每周空闲时将旧缓存移入废纸篓", isOn: $store.weeklyCare)
+            } header: {
+                Text("省心清理")
+            } footer: {
+                Text("轻风运行期间，Mac 空闲至少 5 分钟且负载较低时，最多每 7 天清理一次。只移动已退出应用中至少 3 天未更新的可重建缓存。不会永久删除、退出应用或调整网络。")
+                    .foregroundStyle(Color.subtle).fixedSize(horizontal: false, vertical: true)
             }
             Section("扫描与筛选") {
                 Toggle("智能体检时查找下载目录的重复文件", isOn: $downloads)

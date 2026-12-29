@@ -7,9 +7,12 @@ struct Dashboard: View {
     @ObservedObject var inspector: ThreatInspector
     @ObservedObject var inventory: AppInventory
     @AppStorage("smartDownloads") private var downloads = true
+    @AppStorage("targeted.remind") private var remind = false
     @Environment(\.accessibilityReduceMotion) private var still
     private var scanning: Bool { store.active == .smart }
-    private var checked: Bool { store.checkDate != nil && !scanning }
+    private var caring: Bool { store.active == .care }
+    private var receipt: CareReceipt? { store.showingCare && !scanning && !caring ? store.care : nil }
+    private var checked: Bool { store.checkDate != nil && !scanning && !caring && receipt == nil }
     private var suggested: [Candidate] { store.cleaning?.items.filter(\.suggested) ?? [] }
 
     var body: some View {
@@ -17,8 +20,18 @@ struct Dashboard: View {
             let margin = max(34, frame.size.width * 0.051)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    hero(height: min(checked ? 292 : 375, max(236, frame.size.height - (checked ? 384 : 398))))
-                    if checked {
+                    if !checked && !scanning && !caring && receipt == nil {
+                        DeveloperWeeklyReminder(store: store, model: store.developer)
+                        if remind, (store.targetedLastScan ?? .distantPast).timeIntervalSinceNow <= -30 * 86400 {
+                            UtilityLinkRow(title: "检查创作与开发缓存", detail: "查看可重建的旧缓存，自行选择要移走的项目",
+                                           icon: "film.stack.fill", tint: .iris, action: store.openTargetedCaches)
+                                .panelStyle(padding: 5).padding(.bottom, 8).disabled(store.busy)
+                        }
+                    }
+                    hero(height: min(checked || receipt != nil ? 270 : 375, max(246, frame.size.height - (receipt != nil ? 414 : checked ? 398 : 466))))
+                    if let receipt {
+                        CareResults(store: store, receipt: receipt)
+                    } else if checked {
                         heading("体检结果") {
                             Button("返回概览") { store.checkDate = nil }
                         }
@@ -67,14 +80,21 @@ struct Dashboard: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             ZStack(alignment: .leading) {
-                FeatherScene(scanning: scanning, checked: checked)
+                FeatherScene(scanning: scanning || caring, checked: checked || receipt != nil)
                     .frame(width: width * 0.54, height: height)
                     .position(x: width * 0.725, y: height * 0.445)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(scanning ? "正在体检" : checked ? "体检完成" : "智能体检")
+                    Text(caring ? "正在省心清理" : receipt != nil ? "本次清理" : scanning ? "正在体检" : checked ? "体检完成" : "一键省心清理")
                         .font(.system(size: height < 260 ? 35 : 40, weight: .bold))
                         .accessibilityAddTraits(.isHeader)
-                    if scanning {
+                    if caring {
+                        Text(store.moving ? store.moveStatus : store.status)
+                            .font(.system(size: 15)).foregroundStyle(Color.subtle).padding(.top, 12)
+                        ProgressView().progressViewStyle(.linear).frame(maxWidth: 280).padding(.vertical, 18)
+                        Button("停止") { store.cancel() }.buttonStyle(SoftButtonStyle())
+                    } else if let receipt {
+                        CareOutcome(store: store, receipt: receipt)
+                    } else if scanning {
                         let stages = downloads ? 4 : 3
                         Text(store.status).lineLimit(1).truncationMode(.middle)
                             .font(.system(size: 15)).foregroundStyle(Color.subtle).padding(.top, 12)
@@ -92,36 +112,43 @@ struct Dashboard: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 16) {
                             Button(suggested.isEmpty ? "清理详情" : "复核建议项") {
-                                if suggested.isEmpty { store.page = .cleanup }
+                                if suggested.isEmpty { store.showTargeted = false; store.page = .cleanup }
                                 else { store.review(suggested) }
                             }.buttonStyle(AccentButtonStyle()).disabled(store.busy)
                             Button("重新体检") { store.start(.smart) }.disabled(store.busy)
                             Button("智能提速") { store.diagnose() }
                         }.buttonStyle(.plain).foregroundStyle(Color.breeze).padding(.top, 20)
                     } else {
-                        Text(downloads ? "检查系统缓存、应用安全与性能，\n找出下载文件夹中的重复文件。" : "检查系统缓存、应用安全与性能，\n找出值得整理的项目。")
+                        Text("将可重建的旧缓存移入废纸篓，\n同时检查内存压力和网络状态。")
                             .font(.system(size: 15)).lineSpacing(5)
                             .foregroundStyle(Color.subtle).fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 12)
-                        HStack(spacing: 13) {
-                            Button { store.start(.smart) } label: {
-                                Text("开始扫描").font(.system(size: 15, weight: .semibold)).frame(width: 102, height: 44)
+                        HStack(spacing: 12) {
+                            Button { store.start(.care) } label: {
+                                Label("一键清理", systemImage: "sparkles")
+                                    .font(.system(size: 15, weight: .semibold)).frame(width: 104, height: 44)
                             }.buttonStyle(AccentButtonStyle()).disabled(store.busy)
-                                .help("在本机体检，不自动移走文件 (⌘R)")
-                            Button { store.diagnose() } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "bolt.fill").font(.system(size: 14)).foregroundStyle(Color.breeze)
-                                    Text("智能提速").font(.system(size: 15, weight: .medium))
-                                }.frame(width: 128, height: 44).contentShape(Capsule())
-                            }.buttonStyle(.plain).controlSurface(Capsule())
-                                .help("采样约 6 秒，查看卡顿原因 (⇧⌘B)")
-                        }.padding(.top, 24)
-                        if let last = store.latest {
-                            Text("上次体检 " + last.formatted(.relative(presentation: .named)))
-                                .font(.system(size: 12)).foregroundStyle(Color.subtle).padding(.top, 13)
-                        }
+                                .help("只移走已退出应用中至少 3 天未更新的可重建缓存 (⇧⌘K)")
+                            Button { store.start(.smart) } label: {
+                                Text("全面体检").font(.system(size: 14, weight: .medium))
+                                    .frame(width: 110, height: 44).contentShape(Capsule())
+                            }.buttonStyle(.plain).controlSurface(Capsule()).disabled(store.busy)
+                                .help("检查缓存、应用安全与负载，只扫描不移动 (⌘R)")
+                        }.padding(.top, 20)
+                        HStack(spacing: 14) {
+                            Button("智能提速") { store.diagnose() }.help("检查高占用应用 (⇧⌘B)")
+                            Button("网络加速") {
+                                store.page = .network
+                                store.network.quickRequested = true
+                            }.help("开始联网检测并按当前场景提速 (⇧⌘0)")
+                            if let care = store.care {
+                                Button(care.automatic ? "闲时清理结果" : "上次清理") { store.showingCare = true }
+                            } else {
+                                SettingsLink { Text(store.weeklyCare ? "闲时清理已开" : "闲时清理设置") }
+                            }
+                        }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(Color.breeze).padding(.top, 14)
                     }
-                }.frame(width: width * 0.49, alignment: .leading)
+                }.frame(width: width * 0.53, alignment: .leading)
                     .offset(y: -height * 0.045)
             }.frame(width: width, height: height)
         }.frame(height: height)
@@ -140,7 +167,7 @@ struct Dashboard: View {
             Divider().frame(height: 68)
             meter("磁盘占用", value: monitor.diskPercent, ready: monitor.diskTotal > 0, symbol: "internaldrive",
                   tint: .teal, detail: "\(Units.bytes(monitor.diskTotal - monitor.diskFree)) / \(Units.bytes(monitor.diskTotal))") {
-                store.page = .map
+                store.openDiskLens()
             }
         }.panelStyle(padding: 0)
     }
@@ -172,27 +199,41 @@ struct Dashboard: View {
     private var shortcuts: some View {
         Grid(horizontalSpacing: 16, verticalSpacing: 0) {
             GridRow {
-                shortcut(.developer, "hammer.fill", .blue)
-                shortcut(.duplicate, "doc.on.doc.fill", .indigo)
-            }
-            GridRow {
-                Divider().padding(.leading, 72).padding(.trailing, 14).gridCellUnsizedAxes(.horizontal)
-                Divider().padding(.leading, 72).padding(.trailing, 14).gridCellUnsizedAxes(.horizontal)
-            }
-            GridRow {
-                shortcut(.large, "externaldrive.fill", .teal)
                 shortcut(.application, "square.grid.2x2.fill", .orange)
+                shortcut(.space, "chart.pie.fill", .teal)
+            }
+            GridRow {
+                Divider().padding(.leading, 72).padding(.trailing, 14).gridCellUnsizedAxes(.horizontal)
+                Divider().padding(.leading, 72).padding(.trailing, 14).gridCellUnsizedAxes(.horizontal)
+            }
+            GridRow {
+                shortcut(.cache, "film.stack.fill", .iris)
+                shortcut(.developer, "hammer.fill", .blue)
+            }
+            GridRow {
+                Divider().padding(.leading, 72).padding(.trailing, 14).gridCellUnsizedAxes(.horizontal)
+                Divider().padding(.leading, 72).padding(.trailing, 14).gridCellUnsizedAxes(.horizontal)
+            }
+            GridRow {
+                shortcut(.large, "externaldrive.fill", .ocean)
+                shortcut(.duplicate, "doc.on.doc.fill", .indigo)
             }
         }.panelStyle(padding: 0)
     }
 
     private func shortcut(_ kind: Kind, _ symbol: String, _ color: Color) -> some View {
-        Button { store.open(kind) } label: {
+        let title = kind == .developer ? "开发者深度清理" : kind == .application ? "深度卸载" : kind == .cache ? "创作与开发缓存" : kind.title
+        let subtitle = kind == .developer ? "Flutter、Xcode 和 Dart 构建缓存" : kind == .cache ? "媒体渲染与开发工具的旧缓存" : kind == .application ? "核对关联文件与后台组件" : kind.info
+        return Button {
+            if kind == .developer { store.openBuildCache() }
+            else if kind == .cache { store.openTargetedCaches() }
+            else { store.open(kind) }
+        } label: {
             HStack(spacing: 13) {
                 SymbolTile(symbol: symbol, color: color, side: 38)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(kind == .application ? "应用管理" : kind.title).font(.system(size: 14, weight: .semibold))
-                    Text(kind.info).font(.system(size: 12)).foregroundStyle(Color.subtle).lineLimit(1)
+                    Text(title).font(.system(size: 14, weight: .semibold))
+                    Text(subtitle).font(.system(size: 12)).foregroundStyle(Color.subtle).lineLimit(1)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
@@ -205,6 +246,7 @@ struct Dashboard: View {
         VStack(spacing: 0) {
             result(.cleanup, "\(store.cleaning?.items.count ?? 0) 项 · 可复核 \(Units.bytes(store.cleaning?.items.actionable.total ?? 0))") {
                 store.cleanFilter = nil
+                store.showTargeted = false
                 store.page = .cleanup
             }
             result(.protection, inspector.summary) { store.inspector.tab = 0; store.page = .protection }

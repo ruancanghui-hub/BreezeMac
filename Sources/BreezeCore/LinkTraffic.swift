@@ -8,6 +8,8 @@ public struct LinkTraffic: Sendable {
     public let errors: Int
     public let category: String
     public let tunnelActive: Bool
+    /// Lower of the two consecutive rates, only for an unambiguous physical interface.
+    private(set) var sustained: (received: Double, sent: Double)?
 
     public init(receivedBps: Double, sentBps: Double, errors: Int, category: String, tunnelActive: Bool) {
         self.receivedBps = receivedBps
@@ -72,9 +74,14 @@ public struct LinkTraffic: Sendable {
         guard !interfaces.isEmpty, interfaces == Set(middle.keys.filter { $0.hasPrefix("en") }),
               interfaces == Set(end.keys.filter { $0.hasPrefix("en") }) else { return nil }
         var rx = 0.0, tx = 0.0, errors = 0
+        var lower: (Double, Double)?
         for name in interfaces {
             guard let a = first[name], let b = middle[name], let c = end[name],
                   b.follows(a), c.follows(b) else { return nil }
+            if interfaces.count == 1 {
+                lower = (min(Double(b.rx - a.rx) / firstInterval, Double(c.rx - b.rx) / lastInterval),
+                         min(Double(b.tx - a.tx) / firstInterval, Double(c.tx - b.tx) / lastInterval))
+            }
             rx += Double(c.rx - a.rx)
             tx += Double(c.tx - a.tx)
             errors += Int(c.inputErrors - a.inputErrors) + Int(c.outputErrors - a.outputErrors)
@@ -86,8 +93,10 @@ public struct LinkTraffic: Sendable {
             return c.rx > a.rx || c.tx > a.tx
         }
         let elapsed = firstInterval + lastInterval
-        return LinkTraffic(receivedBps: rx / elapsed, sentBps: tx / elapsed,
-                           errors: errors, category: "本机网卡", tunnelActive: tunnel)
+        var result = LinkTraffic(receivedBps: rx / elapsed, sentBps: tx / elapsed,
+                                 errors: errors, category: "本机网卡", tunnelActive: tunnel)
+        result.sustained = lower
+        return result
     }
 
     /// Three short reads, no packets generated or destinations collected.

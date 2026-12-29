@@ -17,7 +17,7 @@ swift --version
 
 ## 从干净目录构建
 
-使用随附的 1.6.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
+使用随附的 2.3.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -40,6 +40,7 @@ open dist/BreezeMac.app
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --link-traffic` | 只读采样约 2.4 秒，输出本机网卡平均接收和发送速率（Mbps）及新增错误数。不发起外网请求。计数不可用或不稳定时返回 2 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --vpn-check` | 只读查询运行中的 Clash Verge，输出模式、TUN 开关和可比较手动组数量。不会输出节点名、变更节点或发起外网检测。不可用时返回 2 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --network-check` | 向 Apple 与 Microsoft 发起 3 轮 HTTPS HEAD，输出只读摘要。返回码 0 表示全部成功，2 表示请求未全部成功，1 表示被中断。不会发起满载测速或维护操作 |
+| `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --developer-audit "$HOME/Documents/work"` | 工作区只读估算，可替换成其他本地目录的绝对路径。0 表示读完，2 表示覆盖不完整，1 表示参数错误。无移动命令 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --audit` | 在终端执行只读快速扫描并输出汇总 |
 
 开发时可在 Xcode 打开 [Package.swift](../Package.swift)。需要验证应用图标、配图、权限说明和 Apple 事件时，请用打包脚本生成的应用包。
@@ -55,6 +56,18 @@ swift test --disable-sandbox
 
 | 测试集 | 主要覆盖范围 |
 | --- | --- |
+| [DiskLensTests](../Tests/BreezeCoreTests/DiskLensTests.swift) | 分配块、稀疏镜像、硬链接、排除项、排序和取消 |
+| [AppRemovalTests](../Tests/BreezeCoreTests/AppRemovalTests.swift) | 沙盒目录、同标识副本、启动命令、应用本体与放回顺序 |
+| [TargetedCacheTests](../Tests/BreezeCoreTests/TargetedCacheTests.swift) | 位置与格式、保留期、深层篡改、活动复核、移动及放回 |
+| [SafeCacheTests](../Tests/BreezeCoreTests/SafeCacheTests.swift) | 缓存格式、时间、打开的文件与索引、运行的助手、工程和排除项 |
+| [CareFlowTests](../Tests/BreezeCoreTests/CareFlowTests.swift) | 临时废纸篓、会话与批次隔离、放回、改写或正在读取的文件、闲时条件 |
+| [CacheManifestTests](../Tests/BreezeCoreTests/CacheManifestTests.swift) | 目录树变更、深度限制、符号链接、硬链接、取消和特殊节点 |
+| [CareAssessmentTests](../Tests/BreezeCoreTests/CareAssessmentTests.swift) | 换页持续性、网络信号、两段流量与近期测速、缺失读数 |
+| [IdleAppSelectionTests](../Tests/BreezeCoreTests/IdleAppSelectionTests.swift) | 后台观察、进程重启、应用清单、低 CPU 与内存门槛 |
+| [DeveloperWorkspaceTests](../Tests/BreezeCoreTests/DeveloperWorkspaceTests.swift) | 允许的调试目录结构、项目活动、最新两组、工作树和 Git 跟踪 |
+| [DeveloperMoveTests](../Tests/BreezeCoreTests/DeveloperMoveTests.swift) | 隔离移动、晚到修改、中断、重启核对、同名冲突与趋势 |
+| [DeveloperProtectionTests](../Tests/BreezeCoreTests/DeveloperProtectionTests.swift) | 跨入口项目保护、日志写入、目录深层变化与共享依赖 |
+| [DeveloperDiagnosticsTests](../Tests/BreezeCoreTests/DeveloperDiagnosticsTests.swift) | 轮替和提醒、设备运行时去重、构建分组及首次重建 |
 | [CleanupTests](../Tests/BreezeCoreTests/CleanupTests.swift) | 缓存与日志建议、排除项、开发目录保护、30 天筛选、取消 |
 | [ClutterTests](../Tests/BreezeCoreTests/ClutterTests.swift) | 重复内容、链接、图片特征、云端只读、占用归类和中途变化 |
 | [TrashTests](../Tests/BreezeCoreTests/TrashTests.swift) | 临时模拟废纸篓、保留原件、身份替换、恢复冲突、运行中应用和浏览器记录保护 |
@@ -72,13 +85,29 @@ swift test --disable-sandbox
 | [QuickVerificationTests](../Tests/BreezeCoreTests/QuickVerificationTests.swift) | 线路授权范围、下载前后验证、热点限制与失败恢复 |
 | [LoadedQualityTests](../Tests/BreezeCoreTests/LoadedQualityTests.swift) | 满载结果解析、单位换算、本地测试子进程超时与取消 |
 
-1.6.0 的 122 项测试在本地通过。独立界面检查覆盖十个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
+2.3.0 的 229 项测试在本地通过。构建清理覆盖识别、进程检查、目录校验与删除、批次选择和取消。用 `./script/preview.sh --build-cache` 运行隔离的界面流程。用 `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --build-cache-audit "$HOME/Documents/work"` 检查本机工作区，只输出分类统计，不执行删除。
+
+独立界面检查覆盖十一个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
 
 完整的桌面验收还需要在正常登录的 Mac 上检查启动及权限交互。可以先在个人目录创建测试文件夹，放入两个内容相同的临时文件，通过「文件整理 → 重复文件」检查原件锁定。只对自己新建的副本测试放回流程，避免用工作资料做删除测试。浏览器、邮件授权、商店更新及管理员维护需要分别验证。
+
+## 存储功能验证
+
+运行 `./script/preview.sh --storage` 检查首页、卸载清单、空间矩形树图、应用跳转、定向筛选与批次放回。预览使用独立的临时主目录和模拟废纸篓，模拟应用只在预览编译时启用。真实磁盘可用 `--disk-audit` 做只读分类统计，`--targeted-audit` 输出按来源汇总的 7 天定向扫描结果。
+
+DiskLens 使用批量元数据遍历，按卷内文件编号去重，限制下钻深度与每层结果数量。TargetedCacheService 负责缓存格式检查，TrashService 在移动前复核活跃应用、打开的文件和变化。定向清理的 targetedID 和卸载的 uninstallID 只用于历史筛选。用户启动项复原额外依赖本次进程内记录的程序和配置身份，不能单凭日志恢复启动项。两类操作都不进入永久删除流程。
 
 ## 界面检查
 
 从项目根目录运行 `./script/preview.sh` 可用独立的 NSHostingView 渲染浅色、深色和较窄窗口。检查 `.build/preview` 目录。窗口以无边框方式离屏渲染，真实窗口的系统按钮和玻璃折射效果需在登录桌面后查看。新增快捷键包括 ⌘K、⌃⌘S、⌘[ 与 ⌘]，使用时还应检查弹出搜索、列表焦点及键盘导航。
+
+## 省心清理的执行与验证
+
+- 运行 `./script/preview.sh --care` 只检查首页、取消重试、移动结果和明确释放的界面流程。预览的用户目录、废纸篓和清理日期均隔离，测试结束后移除临时文件。使用 `swift test --filter CareFlowTests` 验证移动、恢复、进程内授权与权限不足时的行为。
+- SafeCache 独立核对目录形状与所有后代的文件名。仅接受本机卷、当前用户拥有的普通文件及指定目录。每组最多 50 万个后代，内容最多两层，至少 72 小时未修改。运行中应用、可见的打开句柄、受保护路径与链接会阻止移动。macOS 对进程可见性有限，无法取得桌面应用列表时跳过缓存操作。
+- TrashService 移动前再次核对同一目录的文件身份、时间与进程状态。省心清理的 careID 和开发清理的 batchID 独立。永久删除需要额外确认，校验本次进程内缓存树摘要、用户及设备、当前排除项、运行状态和打开的文件。删除前重新核对目录结构，逐项通过目录描述符定位，不会清空废纸篓。核对与删除不构成单次原子操作，中途仅部分完成时禁止把残余目录作为完整副本放回。
+- 每周清理只在设置开启且应用仍在后台运行时生效。闲时检查不启动网络测速、永久删除、自动退出或线路切换。前台手动清理也会重设下次检查日期。
+- CareProbe 使用约 2.4 秒的两段本地计数，未取得有效读数会明确标记。单一物理网卡、未观察到隧道流量、路径属性与最近 10 分钟内的手动满载测速相符时，检查两段网卡速率是否都达到当时实测的 75%。该提示无法证明网络已经饱和。
 
 ## 性能功能的验证范围
 

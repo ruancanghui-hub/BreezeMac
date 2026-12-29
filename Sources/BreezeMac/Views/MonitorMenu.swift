@@ -32,13 +32,20 @@ struct MonitorMenu: View {
             }.panelStyle(padding: 15)
             Label(monitor.advice, systemImage: "waveform.path.ecg").font(.callout).foregroundStyle(Color.subtle)
                 .fixedSize(horizontal: false, vertical: true)
+            Button {
+                navigate(.home)
+                store.start(.care)
+            } label: {
+                Label("一键省心清理", systemImage: "sparkles").frame(maxWidth: .infinity)
+            }.buttonStyle(AccentButtonStyle()).disabled(store.busy)
+                .help("将已退出应用的可重建旧缓存移入废纸篓，同时检查内存与网络。")
             HStack {
                 Button("智能提速") { store.diagnose(); navigate(.performance) }.buttonStyle(SoftButtonStyle())
                 Spacer()
                 Button(store.active == nil ? "智能体检" : "查看进度") {
                     navigate(store.active?.page ?? .home)
                     if !store.busy { store.start(.smart) }
-                }.buttonStyle(AccentButtonStyle())
+                }.buttonStyle(SoftButtonStyle())
             }
             Button {
                 navigate(.network)

@@ -23,7 +23,7 @@ final class NetworkController: ObservableObject {
     @Published private(set) var quickGrant: QuickGrant?
     let vpn: VPNRouteController
     private let interfaceProbe: @Sendable () async -> LinkTraffic?
-    private var capacity: LinkCapacity?
+    private(set) var capacity: LinkCapacity?
     typealias TrafficProbe = @MainActor () async throws -> [AppTrafficProbe.Row]
     private let traffic: TrafficProbe
     private let boostLink: () async -> NetworkLinkSnapshot

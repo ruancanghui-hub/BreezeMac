@@ -37,17 +37,7 @@ private struct CleanupInventory {
         caches(includeProtected: includeProtected)
         guard !Task.isCancelled else { return report }
         progress("检查日志与诊断报告")
-        for url in children("Library/Logs") {
-            guard !Task.isCancelled else { return report }
-            if ["DiagnosticReports", "CrashReporter"].contains(url.lastPathComponent) {
-                for log in children("Library/Logs/" + url.lastPathComponent) {
-                    guard !Task.isCancelled else { return report }
-                    add(log, .log, "崩溃与诊断报告", recommendIfOld: Self.isLog(log))
-                }
-            } else {
-                add(url, .log, "应用日志，排查故障时建议保留", recommendIfOld: Self.isLog(url))
-            }
-        }
+        logs()
         guard !Task.isCancelled else { return report }
         progress("检查开发工具与构建缓存")
         developer()
@@ -72,6 +62,30 @@ private struct CleanupInventory {
         return report
     }
 
+    private mutating func logs() {
+        for root in children("Library/Logs") {
+            guard !Task.isCancelled else { return }
+            if root.lastPathComponent.caseInsensitiveCompare("CoreSimulator") == .orderedSame {
+                add(root, .log, "模拟器日志 · 请在开发者深度清理中查看写入趋势", locked: true)
+                continue
+            }
+            var info = stat()
+            guard lstat(root.path, &info) == 0 else { continue }
+            let folder = info.st_mode & S_IFMT == S_IFDIR
+            let entries = folder ? children("Library/Logs/" + root.lastPathComponent) : [root]
+            for log in entries {
+                guard !Task.isCancelled else { return }
+                var current = stat()
+                guard lstat(log.path, &current) == 0, current.st_mode & S_IFMT == S_IFREG else { continue }
+                let individual = Self.isLog(log)
+                let recent = !DeveloperProtection.logIsOld(current)
+                let keep = recent || (folder && !individual)
+                let detail = keep ? "近期日志或未知格式 · 已保护" : "单条日志，排查故障时建议保留"
+                add(log, .log, detail, locked: keep, recommendIfOld: individual)
+            }
+        }
+    }
+
     private static func isLog(_ url: URL) -> Bool {
         ["log", "ips", "crash", "diag", "hang", "spin", "panic"].contains(url.pathExtension.lowercased())
     }
@@ -93,21 +107,52 @@ private struct CleanupInventory {
             if !includeProtected && protected.contains(where: name.hasPrefix) { continue }
             // These caches can contain local edit history or recovery data.
             if ["JetBrains", "CloudKit", "com.apple.bird", "com.apple.CloudDocs"].contains(name) { continue }
-            if name == "Google" || name == "BraveSoftware" {
+            if DeveloperProtection.readOnlyCache(name) {
+                let dev = tools.contains(name) || ["pnpm", "npm", "node-gyp"].contains(name)
+                add(url, dev ? .developer : .cache,
+                    dev ? "共享工具缓存 · 通过对应开发工具管理" : "可能含用户数据或迁移副本 · 仅查看", locked: true)
+            } else if name == "Google" || name == "BraveSoftware" {
                 for child in children("Library/Caches/" + name) {
                     if let owner = browsers[name + "/" + child.lastPathComponent] {
-                        add(child, .browser, "浏览器缓存，不涉及密码与书签", owner: owner)
+                        appCache(child, kind: .browser, owner: owner)
                     }
                 }
             } else if let browser = browsers[name] ?? browsers.values.first(where: { $0 == name }) {
-                add(url, .browser, "浏览器缓存，不涉及密码与书签", owner: browser)
+                appCache(url, kind: .browser, owner: browser)
             } else if tools.contains(name) {
                 add(url, .developer, "开发工具下载缓存，后续可能需要重新下载")
             } else {
                 let isID = name.range(of: #"^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){2,}$"#, options: .regularExpression) != nil
                 let bundle = isID ? name : nil
-                add(url, .cache, "应用缓存，建议先退出对应应用", owner: bundle,
-                    recommendIfOld: bundle != nil && !name.hasPrefix("com.apple."))
+                appCache(url, kind: .cache, owner: bundle)
+            }
+        }
+    }
+
+    /// Some profiles keep a database or edit history next to the actual cache.
+    /// If we cannot safely isolate the whole unit, only offer named cache leaves.
+    private mutating func appCache(_ url: URL, kind: Kind, owner: String?) {
+        let skippedBefore = skipped
+        let detail = kind == .browser ? "浏览器缓存，不涉及密码与书签" : "应用缓存，建议先退出对应应用"
+        add(url, kind, detail, owner: owner,
+            recommendIfOld: kind == .cache && owner != nil && owner?.hasPrefix("com.apple.") == false)
+        guard skipped > skippedBefore, let owner, !Task.isCancelled,
+              !DeveloperProtection.isProtectedPath(url) else { return }
+        let root = String(url.path.dropFirst(home.path.count + 1))
+        guard let base = directory(root), !DeveloperProtection.isProjectDirectory(base) else { return }
+        var locations = [root]
+        if kind == .browser {
+            let profiles = children(root).filter {
+                $0.lastPathComponent == "Default" || $0.lastPathComponent.hasPrefix("Profile ")
+            }
+            locations += profiles.map { root + "/" + $0.lastPathComponent }
+        }
+        for location in locations {
+            guard !Task.isCancelled, let profile = directory(location),
+                  !DeveloperProtection.isProjectDirectory(profile) else { continue }
+            for name in ["Cache", "Code Cache", "GPUCache", "fsCachedData", "NetworkCache"] {
+                guard let leaf = directory(location + "/" + name) else { continue }
+                add(leaf, kind, url.lastPathComponent + " · 独立缓存，保留其余数据", owner: owner)
             }
         }
     }
@@ -116,31 +161,41 @@ private struct CleanupInventory {
         let derived = "Library/Developer/Xcode/DerivedData"
         for project in children(derived) {
             guard !Task.isCancelled else { return }
-            let root = derived + "/" + project.lastPathComponent
-            if directory(root + "/SourcePackages") != nil {
-                // A package checkout may include unpublished source changes.
-                for part in ["Build", "Index.noindex", "Logs", "ModuleCache.noindex"] {
-                    if let url = directory(root + "/" + part) {
-                        add(url, .developer, "Xcode 构建缓存 · " + project.lastPathComponent, owner: "com.apple.dt.Xcode")
-                    }
-                }
-            } else {
-                add(project, .developer, "Xcode 构建与索引缓存，首次重建需时", owner: "com.apple.dt.Xcode")
+            let name = project.lastPathComponent
+            guard !name.lowercased().hasSuffix(".noindex") else { continue }
+            let root = derived + "/" + name
+            // Always split, including older layouts without SourcePackages.
+            // A modern Build folder contains both intermediates and deliverables.
+            var parts = ["Index.noindex", "Logs"]
+            if directory(root + "/Build/Intermediates.noindex") != nil {
+                parts.append("Build/Intermediates.noindex")
+            } else if directory(root + "/Build/Products") == nil {
+                parts.append("Build")
+            }
+            for part in parts {
+                guard let url = directory(root + "/" + part) else { continue }
+                add(url, .developer, "Xcode · " + name + " · " + part + "，移除后可能需要重建",
+                    owner: "com.apple.dt.Xcode")
             }
         }
         for component in ["DocumentationCache", "iOS DeviceSupport", "watchOS DeviceSupport", "tvOS DeviceSupport"] {
             for url in children("Library/Developer/Xcode/" + component) {
                 guard !Task.isCancelled else { return }
-                add(url, .developer, "Xcode " + component + "，建议保留在用版本", owner: "com.apple.dt.Xcode")
+                add(url, .developer, "Xcode " + component + "，建议保留在用版本", owner: "com.apple.dt.Xcode", locked: true)
             }
         }
         if let npm = directory(".npm/_cacache") {
-            add(npm, .developer, "npm 下载缓存，后续可能需要联网")
+            add(npm, .developer, "npm 共享下载缓存 · 请通过 npm 管理", locked: true)
+        }
+        for shared in [".pub-cache", "Library/pnpm/store"] {
+            if let root = directory(shared) {
+                add(root, .developer, "共享依赖 · 保留离线构建能力", locked: true)
+            }
         }
         for root in [".gradle/caches", ".cache/pip", ".cache/uv", ".cache/go-build", ".cargo/registry/cache"] {
             for url in children(root) where url.pathExtension != "lock" {
                 guard !Task.isCancelled else { return }
-                add(url, .developer, root + "，请先停止构建任务")
+                add(url, .developer, root + " · 由开发工具管理，保留离线依赖", locked: true)
             }
         }
     }
@@ -215,66 +270,24 @@ private struct CleanupInventory {
         var initial = stat()
         guard lstat(url.path, &initial) == 0, [S_IFREG, S_IFDIR].contains(initial.st_mode & S_IFMT),
               initial.st_flags & UInt32(SF_DATALESS | UF_DATAVAULT) == 0 else { return }
-        guard let result = measure(url, device: initial.st_dev, readOnly: locked) else { skipped += 1; return }
+        let guarded = locked || kind == .ai || DeveloperProtection.isProtectedPath(url)
+        guard let result = DeveloperProtection.inventory(url, device: initial.st_dev, readOnly: guarded, visit: {
+            report.visited += 1
+            if report.visited % 25_000 == 0 { progress("正在统计 · \(report.visited) 项") }
+        }) else { skipped += 1; return }
         var current = stat()
         guard !Task.isCancelled, result.bytes > 0, lstat(url.path, &current) == 0,
               current.st_dev == initial.st_dev, current.st_ino == initial.st_ino else { return }
-        let old = recommendIfOld && !locked && result.modified < stale
+        let recentBuild = DeveloperProtection.isBuildSegment(url) && result.modified >= stale
+        let keep = result.mustKeep || recentBuild
+        let old = recommendIfOld && !keep && result.modified < stale
             && (kind != .log || current.st_mode & S_IFMT == S_IFREG)
             && (kind != .cache || current.st_mode & S_IFMT == S_IFDIR)
-        report.items.append(Candidate(url: url, kind: kind, bytes: result.bytes, detail: detail,
-                                     suggested: old, locked: locked, modified: result.modified, ownerBundleID: owner))
-    }
-
-    /// Physical traversal skips symbolic links and never descends into another
-    /// volume. APFS clones and snapshots can still reduce the actual gain.
-    private mutating func measure(_ url: URL, device: dev_t, readOnly: Bool) -> (bytes: Int64, modified: Date)? {
-        guard let path = strdup(url.path) else { return nil }
-        defer { free(path) }
-        let paths: [UnsafeMutablePointer<CChar>?] = [path, nil]
-        guard let tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else { return nil }
-        defer { fts_close(tree) }
-        var bytes: Int64 = 0
-        var latest = 0
-        var linked = [ino_t: Int]()
-        while !Task.isCancelled {
-            errno = 0
-            guard let entry = fts_read(tree) else {
-                guard errno == 0 else { return nil }
-                return (bytes, Date(timeIntervalSince1970: TimeInterval(latest)))
-            }
-            let item = entry.pointee
-            switch Int32(item.fts_info) {
-            case FTS_D, FTS_F:
-                let info = item.fts_statp.pointee
-                guard info.st_dev == device, info.st_flags & UInt32(SF_DATALESS | UF_DATAVAULT) == 0 else { return nil }
-                report.visited += 1
-                if report.visited % 25_000 == 0 { progress("正在统计 · \(report.visited) 项") }
-                latest = max(latest, info.st_mtimespec.tv_sec)
-                if item.fts_info == FTS_D {
-                    // Even a nominal cache can contain a local repository, a
-                    // photo library, or other user-created state. Keep the unit.
-                    if !readOnly {
-                        let start = Int(item.fts_pathlen) - Int(item.fts_namelen)
-                        guard start >= 0 else { return nil }
-                        let name = String(cString: item.fts_path.advanced(by: start)).lowercased()
-                        if name == ".git" || name == ".hg" || name.hasSuffix(".photoslibrary")
-                            || name.hasSuffix(".sparsebundle") || name.hasSuffix(".xcarchive") { return nil }
-                    }
-                    continue
-                }
-                // A file with links outside this unit won't be freed by moving this unit.
-                if info.st_nlink > 1 {
-                    linked[info.st_ino, default: 0] += 1
-                    guard linked[info.st_ino] == Int(info.st_nlink) else { continue }
-                }
-                bytes += Int64(info.st_blocks) * 512
-            case FTS_ERR, FTS_DNR, FTS_NS, FTS_DC:
-                return nil
-            default:
-                continue
-            }
-        }
-        return nil
+        let caption = recentBuild ? detail + " · 近 30 天有更新，已保护"
+            : (result.mustKeep && !locked ? detail + " · 仅查看" : detail)
+        var candidate = Candidate(url: url, kind: kind, bytes: result.bytes, detail: caption,
+                                  suggested: old, locked: keep, modified: result.modified, ownerBundleID: owner)
+        candidate.inventoryStamp = result.stamp
+        report.items.append(candidate)
     }
 }

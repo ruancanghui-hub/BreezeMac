@@ -8,7 +8,10 @@ struct SpeedPanel: View {
     @ObservedObject var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected = Set<pid_t>()
+    @State private var suggested = Set<pid_t>()
+    @State private var selectionNote: String?
     @State private var pending = [AppUsage]()
+    @State private var pendingSuggestions = Set<pid_t>()
     @State private var confirming = false
     @State private var showAll = false
 
@@ -42,14 +45,23 @@ struct SpeedPanel: View {
             if speed.current != nil && !speed.busy { applications }
             if speed.current == nil && !speed.busy { shortcuts }
         }
-        .onChange(of: speed.phase) { _, _ in selected.removeAll() }
+        .onChange(of: speed.phase) { _, _ in clearSelection() }
         .alert("确认请求退出 \(pending.count) 个应用？", isPresented: $confirming) {
             Button("取消", role: .cancel) { pending = [] }
-            Button("退出并复测", role: .destructive) { speed.relieve(pending); pending = [] }
+            Button("退出并复测", role: .destructive) {
+                speed.relieve(pending, suggested: pendingSuggestions)
+                pending = []
+            }
         } message: {
             Text(pending.map(\.name).joined(separator: "、") +
                  "\n\n请先保存工作，确认没有正在运行的任务。应用可拒绝退出。重新打开仅启动应用，不能恢复未保存的内容。")
         }
+    }
+
+    private func clearSelection() {
+        selected.removeAll()
+        suggested.removeAll()
+        selectionNote = nil
     }
 
     private var summary: some View {
@@ -156,20 +168,33 @@ struct SpeedPanel: View {
                     Text("高占用").tag(false)
                     Text("全部").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 134)
-                    .onChange(of: showAll) { _, _ in selected.removeAll() }
+                    .onChange(of: showAll) { _, _ in clearSelection() }
                 Spacer()
                 Toggle("开发保护", isOn: Binding(get: { speed.protectWork }, set: {
-                    selected.removeAll(); speed.setWork($0)
+                    clearSelection(); speed.setWork($0)
                 })).toggleStyle(.switch).controlSize(.small).font(.callout)
                     .help("保护常见开发工具，例如 VS Code、Android Studio、iTerm 和 Docker。Apple 应用始终只读。")
                 Button("退出并复测 · \(chosen.count)") {
                     pending = chosen
+                    pendingSuggestions = suggested
                     confirming = !pending.isEmpty
-                }.disabled(chosen.isEmpty).buttonStyle(SoftButtonStyle())
+                }.disabled(chosen.isEmpty || session.busy).buttonStyle(SoftButtonStyle())
             }
-            Text("单核 CPU 至少两段达到 25% 或内存达到 512 MB 即列为高占用。只勾选闲置应用，点盾牌可长期保护。")
-                .font(.system(size: 12)).foregroundStyle(Color.subtle)
-                .fixedSize(horizontal: false, vertical: true).lineSpacing(2)
+            HStack(spacing: 12) {
+                Button {
+                    let choice = speed.smartSelection()
+                    if choice.ids.isEmpty { selected.subtract(suggested) }
+                    else { selected = choice.ids }
+                    suggested = choice.ids
+                    selectionNote = choice.note
+                } label: {
+                    Label("智能选取", systemImage: "wand.and.stars")
+                }.buttonStyle(SoftButtonStyle()).fixedSize().disabled(session.busy)
+                    .help("按内存占用选取至多 3 个办公、阅读或设计应用。CPU 均值不超过 1%，内存至少 1 GB，内存紧张时降至 512 MB。仅替换勾选，确认后才会请求退出。")
+                Text(selectionNote ?? "只选退到后台至少 5 分钟、CPU 很低的高内存应用。点盾牌可长期保护。")
+                    .font(.callout).foregroundStyle(Color.subtle).lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if visible.isEmpty {
                 Divider()
                 HStack(spacing: 10) {
@@ -196,6 +221,8 @@ struct SpeedPanel: View {
         let pinned = speed.pins.contains(item.app.bundleIdentifier ?? "")
         return HStack(spacing: 10) {
             Toggle(item.name, isOn: Binding(get: { selected.contains(item.id) && blocked == nil }, set: { value in
+                selectionNote = nil
+                suggested.remove(item.id)
                 if value { selected.insert(item.id) } else { selected.remove(item.id) }
             })).labelsHidden().toggleStyle(.checkbox).disabled(blocked != nil)
             if let icon = item.app.icon { Image(nsImage: icon).resizable().frame(width: 28, height: 28) }
@@ -206,10 +233,15 @@ struct SpeedPanel: View {
                 .font(.caption).foregroundStyle(row.load.sustainedCPU ? Color.coral : Color.iris)
             Text(item.cpu.map { "CPU " + Units.percent($0) } ?? "—").frame(width: 83, alignment: .trailing)
             Text(item.bytes.map(memorySize) ?? "—").frame(width: 92, alignment: .trailing)
-            Text(blocked ?? "可选择").font(.caption).frame(width: 70)
+            Text(blocked ?? (suggested.contains(item.id) ? "智能选取" : "可选择")).font(.caption).frame(width: 70)
                 .foregroundStyle(blocked == nil ? Color.breeze : Color.subtle)
             if let id = item.app.bundleIdentifier, item.canQuit {
-                Button { selected.remove(item.id); speed.togglePin(id) } label: {
+                Button {
+                    selectionNote = nil
+                    selected.remove(item.id)
+                    suggested.remove(item.id)
+                    speed.togglePin(id)
+                } label: {
                     Image(systemName: pinned ? "checkmark.shield.fill" : "shield")
                         .frame(width: 24, height: 26).foregroundStyle(pinned ? Color.breeze : Color.subtle)
                 }.buttonStyle(.plain).help(pinned ? "取消手动保护" : "始终保护此应用")

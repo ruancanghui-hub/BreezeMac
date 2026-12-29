@@ -124,7 +124,7 @@ import BreezeCore
                     }
                     Spacer()
                     Button("开始检查") {
-                        Task { await inspector.quickScan(excluded: store.excluded) }
+                        Task { await inspector.quickScan(excluded: store.generalExclusions) }
                     }.buttonStyle(AccentButtonStyle()).disabled(inspector.busy)
                 }
                 .padding(.vertical, 14)
@@ -215,7 +215,7 @@ import BreezeCore
         panel.prompt = "检查"
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let root = panel.url else { return }
-        Task { await inspector.check(location: root, antivirus: enableAV, excluded: store.excluded) }
+        Task { await inspector.check(location: root, antivirus: enableAV, excluded: store.generalExclusions) }
     }
 
     @ViewBuilder private var privacy: some View {
@@ -231,7 +231,7 @@ import BreezeCore
                     Task {
                         readingPrivacy = true
                         privacySelection = []
-                        await inspector.inspectPrivacy(excluded: store.excluded)
+                        await inspector.inspectPrivacy(excluded: store.generalExclusions)
                         readingPrivacy = false
                     }
                 }

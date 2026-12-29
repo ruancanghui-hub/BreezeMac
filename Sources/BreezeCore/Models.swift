@@ -20,6 +20,8 @@ public struct Candidate: Identifiable, Codable, Hashable, Sendable {
     public let ownerBundleID: String?
     public let identity: FileIdentity?
     public let keeperIdentity: FileIdentity?
+    /// Freshly scanned directory metadata. Never used to authorize a move without a live recheck.
+    var inventoryStamp: Int? = nil
     public var id: String { kind.rawValue + ":" + url.path }
     public var name: String { url.lastPathComponent }
 
@@ -27,7 +29,7 @@ public struct Candidate: Identifiable, Codable, Hashable, Sendable {
     public func isInactiveBuildCache(asOf date: Date = Date()) -> Bool {
         guard kind == .developer, !locked, ownerBundleID == "com.apple.dt.Xcode",
               let modified, date.timeIntervalSince(modified) >= 30 * 86400,
-              url.path.contains("/Library/Developer/Xcode/DerivedData/"),
+              DeveloperProtection.isBuildSegment(url),
               !url.pathComponents.contains("SourcePackages") else { return false }
         return true
     }

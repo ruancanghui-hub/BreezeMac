@@ -13,6 +13,19 @@ struct SpacePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
+            Picker("空间分析范围", selection: $store.showDiskLens) {
+                Text("磁盘总览").tag(true)
+                Text("文件夹分析").tag(false)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 264).disabled(store.active == .map)
+            if store.showDiskLens {
+                DiskLensView(store: store)
+            } else {
+                folderView
+            }
+        }.padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 20)
+    }
+
+    @ViewBuilder private var folderView: some View {
             if !store.mapTrail.isEmpty { location }
             if store.active == .map {
                 ScanProgress(store: store)
@@ -59,6 +72,9 @@ struct SpacePage: View {
                             Button("选择文件夹", action: choose).buttonStyle(AccentButtonStyle())
                         }.padding(.top, 24).padding(.bottom, 11)
                         VStack(spacing: 0) {
+                            shortcut("构建清理", detail: "Flutter、Xcode 和 Dart 缓存", symbol: "hammer.fill",
+                                     color: .mintLeaf, action: store.openBuildCache)
+                            Divider().padding(.leading, 64)
                             shortcut("查看下载目录", detail: "安装包、压缩包和其他下载项目", symbol: "arrow.down.circle.fill",
                                      color: .breeze, url: AppStore.downloads)
                             Divider().padding(.leading, 64)
@@ -72,7 +88,6 @@ struct SpacePage: View {
                 }.disabled(store.busy)
             }
             ScanNote(text: "按分配的磁盘块估算。跳过隐藏项、应用包内部、云端占位和无权访问的路径。")
-        }.padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 20)
     }
 
     private var location: some View {
@@ -92,7 +107,12 @@ struct SpacePage: View {
     }
 
     private func shortcut(_ title: String, detail: String, symbol: String, color: Color, url: URL) -> some View {
-        Button { store.measure([url]) } label: {
+        shortcut(title, detail: detail, symbol: symbol, color: color, action: { store.measure([url]) })
+            .help(Units.compact(url))
+    }
+
+    private func shortcut(_ title: String, detail: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 13) {
                 SymbolTile(symbol: symbol, color: color, side: 34)
                 Text(title).font(.system(size: 14, weight: .medium))
@@ -101,7 +121,7 @@ struct SpacePage: View {
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.subtle)
             }.frame(height: 62).padding(.horizontal, 16).contentShape(Rectangle())
-        }.buttonStyle(ScanRowStyle()).help(Units.compact(url))
+        }.buttonStyle(ScanRowStyle())
     }
 
     private func fileRow(_ item: Candidate) -> some View {

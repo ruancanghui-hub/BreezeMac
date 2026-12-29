@@ -26,6 +26,7 @@ final class AppInventory: ObservableObject {
     private var measurements: Task<Void, Never>?
     private var leftoverScan: Task<Void, Never>?
     private var exclusions = [String]()
+    private var inventoryHome = AppDiscovery.home
 
     var summary: String {
         guard inspected else { return reading ? "正在读取应用…" : "查看应用与更新" }
@@ -53,7 +54,8 @@ final class AppInventory: ObservableObject {
         apps = []
         let ignored = paths.map { $0.standardizedFileURL.path }
         exclusions = ignored
-        let records = await appWorker { AppDiscovery.discover(excluding: ignored) }
+        let roots = inventoryHome == AppDiscovery.home ? AppDiscovery.roots : [inventoryHome.appendingPathComponent("Applications")]
+        let records = await appWorker { AppDiscovery.discover(in: roots, excluding: ignored) }
         guard generation == request else { return }
         reading = false
         guard !Task.isCancelled else { return }
@@ -71,10 +73,12 @@ final class AppInventory: ObservableObject {
         }
     }
 
-    func related(to app: InstalledApp, excluding paths: [URL]) async -> [Candidate] {
-        guard !app.isProtected, apps.filter({ $0.identifier == app.identifier }).count == 1 else { return [] }
-        let ignores = paths.map { $0.standardizedFileURL.path }
-        return await appWorker { AppDiscovery.linkedFiles(id: app.identifier, excluding: ignores) }
+    func related(to app: InstalledApp, excluding paths: [URL]) async -> AppRemoval.Report? {
+        guard !app.isProtected else { return nil }
+        let home = inventoryHome
+        let original = Candidate(url: app.location, kind: .application, bytes: app.size ?? 0,
+                                 detail: "应用本体 · " + app.version, ownerBundleID: app.identifier)
+        return await appWorker { AppRemoval.scan(original, home: home, excluding: paths) }
     }
 
     func searchLeftovers() {
@@ -99,33 +103,20 @@ final class AppInventory: ObservableObject {
 }
 
 extension AppDiscovery {
-    /// Never infer a folder from the display name. Only consider exact bundle IDs.
-    static func linkedFiles(id: String, excluding paths: [String], library: URL = home.appendingPathComponent("Library"),
-                            olderThan cutoff: Date? = nil) -> [Candidate] {
-        guard accepts(id), !id.lowercased().hasPrefix("com.apple."),
-              id.lowercased() != Bundle.main.bundleIdentifier?.lowercased() else { return [] }
-        let locations = [
-            ("Caches", "", "应用缓存"), ("Logs", "", "运行日志"),
-            ("Saved Application State", ".savedState", "窗口状态"),
-            ("Preferences", ".plist", "偏好设置"),
-            ("HTTPStorages", "", "网络数据，可能包含登录状态"),
-            ("WebKit", "", "网页数据，可能包含登录状态"),
-            ("Application Support", "", "应用数据，可能包含文档和账号信息")
-        ]
+    private static func oldCaches(id: String, excluding paths: [String], library: URL,
+                                  olderThan cutoff: Date) -> [Candidate] {
+        guard accepts(id), !id.lowercased().hasPrefix("com.apple."), id.lowercased() != Bundle.main.bundleIdentifier?.lowercased() else { return [] }
         var rows = [Candidate]()
-        for (directory, suffix, caption) in locations {
+        for (directory, caption) in [("Caches", "应用缓存"), ("Logs", "运行日志")] {
             if Task.isCancelled { break }
-            if cutoff != nil && !["Caches", "Logs"].contains(directory) { continue }
-            let target = library.appendingPathComponent(directory).appendingPathComponent(id + suffix)
+            let target = library.appendingPathComponent(directory).appendingPathComponent(id)
             guard allowed(target, excluding: paths),
-                  let metadata = try? target.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey, .isRegularFileKey]),
-                  let modified = metadata.contentModificationDate,
-                  directory == "Preferences" ? metadata.isRegularFile == true : metadata.isDirectory == true,
-                  cutoff.map({ modified < $0 }) ?? true,
-                  let bytes = allocatedBytes(at: target) else { continue }
-            let label = cutoff == nil ? caption : "疑似残留 · " + caption
-            rows.append(Candidate(url: target, kind: .leftover, bytes: bytes,
-                                  detail: label, modified: modified, ownerBundleID: id))
+                  let metadata = try? target.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]),
+                  let modified = metadata.contentModificationDate, metadata.isDirectory == true,
+                  modified < cutoff, let bytes = allocatedBytes(at: target) else { continue }
+            let row = Candidate(url: target, kind: .leftover, bytes: bytes, detail: "疑似残留 · " + caption,
+                                modified: modified, ownerBundleID: id)
+            if let checked = DeveloperProtection.reviewed(row, home: library.deletingLastPathComponent()) { rows.append(checked) }
         }
         return rows
     }
@@ -169,8 +160,40 @@ extension AppDiscovery {
             guard allowed(preference, excluding: paths),
                   let updated = try? preference.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   updated < cutoff else { continue }
-            results += linkedFiles(id: id, excluding: paths, library: library, olderThan: cutoff)
+            results += oldCaches(id: id, excluding: paths, library: library, olderThan: cutoff)
         }
         return results.filter { $0.bytes > 0 }.sorted { $0.bytes > $1.bytes }
     }
 }
+
+#if BREEZE_PREVIEW
+extension AppInventory {
+    func installRemovalPreview(home: URL, excluding: [URL]) async throws {
+        let fs = FileManager.default
+        guard home.lastPathComponent.hasPrefix("BreezeCarePreview-"),
+              home.deletingLastPathComponent().resolvingSymlinksInPath().path == fs.temporaryDirectory.resolvingSymlinksInPath().path
+        else { throw CocoaError(.fileWriteNoPermission) }
+        func write(_ relative: String, _ data: Data) throws {
+            let url = home.appendingPathComponent(relative)
+            try fs.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .withoutOverwriting)
+        }
+        func plist(_ values: [String: String]) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
+        }
+        let id = "studio.sample.film"
+        let root = "Applications/光影工坊.app/Contents"
+        let executable = root + "/MacOS/Film"
+        let program = home.appendingPathComponent(executable).path
+        try write(root + "/Info.plist", plist(["CFBundleIdentifier": id, "CFBundleShortVersionString": "3.2.1"]))
+        try write(executable, Data(repeating: 0x41, count: 1_200_000))
+        try fs.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program)
+        try write("Library/Caches/" + id + "/preview.cache", Data(repeating: 1, count: 3_000_000))
+        try write("Library/LaunchAgents/" + id + ".helper.plist", plist(["Label": id + ".helper", "Program": program]))
+        try write("Library/Preferences/" + id + ".plist", plist(["appearance": "system"]))
+        try write("Library/Application Support/" + id + "/drafts.data", Data(repeating: 9, count: 2_000_000))
+        inventoryHome = home
+        await refresh(excluding: excluding)
+    }
+}
+#endif

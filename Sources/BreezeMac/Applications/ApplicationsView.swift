@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import BreezeCore
 import SwiftUI
 
@@ -10,7 +11,7 @@ struct ApplicationsView: View {
     @State private var tab: Tab = .installed
 
     private enum Tab: String, CaseIterable {
-        case installed = "卸载与重置"
+        case installed = "深度卸载"
         case traces = "卸载残留"
         case versions = "应用更新"
     }
@@ -34,7 +35,7 @@ struct ApplicationsView: View {
                 }
                 Text(inventory.summary).font(.system(size: 12)).foregroundStyle(Color.subtle)
                 Button {
-                    Task { await inventory.refresh(excluding: store.excluded) }
+                    Task { await inventory.refresh(excluding: store.generalExclusions) }
                 } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(SoftButtonStyle())
                 .disabled(updates.busy || inventory.reading || inventory.checkingLeftovers)
@@ -47,7 +48,8 @@ struct ApplicationsView: View {
             } else {
                 switch tab {
                 case .installed:
-                    AppBrowser(inventory: inventory, excluded: store.excluded, review: store.review)
+                    AppBrowser(inventory: inventory, excluded: store.generalExclusions, review: store.review,
+                               focused: $store.focusedApp).id(store.uninstallRequest)
                 case .traces:
                     LeftoversView(inventory: inventory, review: store.review)
                 case .versions:
@@ -58,9 +60,10 @@ struct ApplicationsView: View {
         .foregroundStyle(Color.ink)
         .padding(.horizontal, 30)
         .padding(.top, 8).padding(.bottom, 24)
-        .task(id: store.excluded) {
-            if inventory.needsRefresh(excluding: store.excluded) {
-                await inventory.refresh(excluding: store.excluded)
+        .onChange(of: store.uninstallRequest) { _, _ in tab = .installed }
+        .task(id: store.generalExclusions) {
+            if inventory.needsRefresh(excluding: store.generalExclusions) {
+                await inventory.refresh(excluding: store.generalExclusions)
             }
         }
     }
@@ -71,12 +74,14 @@ private struct AppBrowser: View {
     @ObservedObject var inventory: AppInventory
     let excluded: [URL]
     let review: ([Candidate]) -> Void
+    @Binding var focused: URL?
     @State private var selected: String?
     @State private var query = ""
     @State private var bySize = false
     @State private var removable = false
 
     private var records: [InstalledApp] {
+        if let focused { return inventory.apps.filter { $0.location.path == focused.path } }
         var rows = inventory.apps.filter {
             (!removable || !$0.isProtected) && (query.isEmpty ||
             $0.name.localizedCaseInsensitiveContains(query) || $0.identifier.localizedCaseInsensitiveContains(query))
@@ -90,6 +95,13 @@ private struct AppBrowser: View {
         let active = filtered.first(where: { $0.id == selected }) ?? filtered.first
         HStack(spacing: 16) {
             VStack(spacing: 12) {
+                if let focused {
+                    HStack {
+                        Text(focused.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("全部应用") { self.focused = nil }.buttonStyle(.link)
+                    }.padding(.horizontal, 8).frame(height: 34)
+                } else {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Color.subtle)
                     TextField("名称或应用标识", text: $query).textFieldStyle(.plain)
@@ -110,6 +122,7 @@ private struct AppBrowser: View {
                 }
                 .padding(.horizontal, 12).frame(height: 34)
                 .background(Color.canvas, in: RoundedRectangle(cornerRadius: 10))
+                }
                 ScrollView {
                     LazyVStack(spacing: 3) {
                         ForEach(filtered) { app in
@@ -192,21 +205,28 @@ private struct AppDetails: View {
     let excluded: [URL]
     @ObservedObject var inventory: AppInventory
     let review: ([Candidate]) -> Void
-    @State private var related: [Candidate]?
+    @State private var report: AppRemoval.Report?
     @State private var selected = Set<String>()
     @State private var running = false
-
-    private var chosen: [Candidate] { (related ?? []).filter { selected.contains($0.id) } }
+    @State private var checking = true
+    @State private var refresh = UUID()
+    @State private var quitRequested = false
+    private var chosen: [Candidate] { (report?.items ?? []).filter { selected.contains($0.id) } }
     private var notificationCenter: NotificationCenter { NSWorkspace.shared.notificationCenter }
-    private var multipleCopies: Bool { inventory.apps.filter { $0.identifier == app.identifier }.count > 1 }
+    private var mainApp: NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: app.identifier).first {
+            $0.bundleURL?.standardizedFileURL.path == app.location.standardizedFileURL.path &&
+                !$0.isTerminated && $0.processIdentifier != getpid()
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                ApplicationIcon(url: app.location, side: 60)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(app.name).font(.system(size: 19, weight: .semibold)).lineLimit(1)
-                    Text((app.storeReceipt ? "App Store" : "本机应用") + (app.version.isEmpty ? "" : " · " + app.version))
+                ApplicationIcon(url: app.location, side: 48)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(app.name).font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                    Text((app.storeReceipt ? "App Store" : "本机应用") + " · " + app.version + " · " + (app.size.map(Units.bytes) ?? "统计中"))
                         .font(.callout).foregroundStyle(Color.subtle).lineLimit(1)
                     Text(app.identifier).font(.caption).foregroundStyle(Color.subtle)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
@@ -218,72 +238,143 @@ private struct AppDetails: View {
             if app.isProtected {
                 ContentUnavailableView("已保护此应用", systemImage: "lock.shield",
                                        description: Text("Apple 应用、当前工具和标识不明的应用仅可查看。"))
-            } else {
-                HStack {
-                    Text("关联文件").font(.headline)
-                    Spacer()
-                    if related == nil { ProgressView().controlSize(.small) }
-                    else if !selected.isEmpty {
-                        Text("已选 " + Units.bytes(chosen.reduce(0) { $0 + $1.bytes }))
-                            .font(.callout).foregroundStyle(Color.breeze)
-                    }
-                }
-                ScrollView {
-                    if let related, related.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: multipleCopies ? "lock.shield" : "folder")
-                                .font(.system(size: 35, weight: .light)).foregroundStyle(Color.subtle.opacity(0.68))
-                            Text(multipleCopies ? "共享数据已受保护" : "没有关联文件").font(.headline)
-                            Text(multipleCopies ? "找到了多个标识相同的应用副本。" : "未找到可访问且标识匹配的文件。")
-                                .foregroundStyle(Color.subtle).font(.callout)
-                        }.frame(maxWidth: .infinity).padding(.top, 60)
-                    } else {
-                        LazyVStack(spacing: 2) {
-                            ForEach(related ?? []) { item in
-                                RelatedRow(item: item, selected: $selected, showID: false)
-                            }
-                        }
-                    }
-                }
+            } else if checking {
+                ProgressView("正在核对关联文件和后台组件…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let report {
+                inventoryList(report)
                 Divider()
-                if running {
-                    Label("应用或其后台组件正在运行，请先退出。", systemImage: "pause.circle")
-                        .foregroundStyle(Color.coral).font(.callout)
-                } else {
-                    Text("重置仅移走勾选的数据，卸载还会移走应用本体。应用数据可能包含文档，请先在访达核对。")
-                        .foregroundStyle(Color.subtle).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Button("重置所选数据…") { submit(uninstall: false) }
-                        .buttonStyle(SoftButtonStyle()).disabled(chosen.isEmpty)
-                    Spacer()
-                    Button("卸载…", role: .destructive) { submit(uninstall: true) }
-                        .buttonStyle(.bordered).controlSize(.large).tint(.red)
-                }
-                .disabled(running || inventory.updates.installing != nil)
+                actions(report)
+            } else {
+                ContentUnavailableView("无法核实此应用", systemImage: "lock.shield",
+                                       description: Text("请确认应用未被更改，或重新读取应用列表。"))
+                Button("重新检查") { refresh = UUID() }.buttonStyle(SoftButtonStyle())
             }
         }
-        .task(id: excluded) {
-            running = app.isRunning
+        .task(id: refresh) {
+            checking = true
             selected.removeAll()
-            related = await inventory.related(to: app, excluding: excluded)
+            let result = await inventory.related(to: app, excluding: excluded)
+            guard !Task.isCancelled else { return }
+            report = result
+            running = app.isRunning || result?.active == true
+            checking = false
         }
+        .onChange(of: excluded) { _, _ in refresh = UUID() }
         .onReceive(notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
-            running = app.isRunning
+            if running && !app.isRunning { refresh = UUID() }
         }
         .onReceive(notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
-            running = app.isRunning
+            if app.isRunning { running = true }
+        }
+        .alert("请求退出“\(app.name)”？", isPresented: $quitRequested) {
+            Button("取消", role: .cancel) {}
+            Button("请求退出") { _ = mainApp?.terminate() }
+        } message: {
+            Text("请先保存工作。应用可能会提示保存变更。退出后再确认要移走的内容。")
         }
     }
 
-    private func submit(uninstall: Bool) {
+    @ViewBuilder private func inventoryList(_ report: AppRemoval.Report) -> some View {
+        let suggested = Set(report.items.filter(\.suggested).map(\.id))
+        HStack {
+            Text("关联文件").font(.headline)
+            Text(Units.bytes(report.items.total)).foregroundStyle(Color.subtle).monospacedDigit()
+            Spacer(minLength: 3)
+            if !suggested.isEmpty {
+                let picked = selected.isSuperset(of: suggested)
+                Button(picked ? "取消缓存与日志" : "选中缓存与日志") {
+                    if picked { selected.subtract(suggested) } else { selected.formUnion(suggested) }
+                }.buttonStyle(.link).font(.callout)
+            }
+            Button { refresh = UUID() } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.plain).accessibilityLabel("重新核对文件和进程").help("重新核对文件和进程")
+        }
+        ScrollView {
+            if report.items.isEmpty {
+                VStack(spacing: 9) {
+                    Image(systemName: report.shared ? "lock.shield" : "folder")
+                        .font(.system(size: 31, weight: .light)).foregroundStyle(Color.subtle.opacity(0.7))
+                    Text(report.shared ? "已保护共享数据" : "没有可移动的关联文件").font(.headline)
+                    Text(report.shared ? "存在同标识副本或无法确认独占关系。可单独卸载当前副本。" : "只显示能核实归属且通过保护检查的文件。")
+                        .font(.callout).foregroundStyle(Color.subtle).multilineTextAlignment(.center)
+                }.frame(maxWidth: .infinity).padding(.vertical, 21)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(AppRemoval.Category.allCases, id: \.self) { category in
+                        let items = report.items.filter { AppRemoval.category(of: $0) == category }
+                        if !items.isEmpty {
+                            HStack {
+                                Text(category.rawValue).fontWeight(.semibold)
+                                Spacer()
+                                Text(Units.bytes(items.total)).monospacedDigit()
+                            }.font(.callout).foregroundStyle(category == .temporary ? Color.mintLeaf : Color.subtle)
+                                .padding(.top, 5)
+                            ForEach(items) { item in
+                                RelatedRow(item: item, selected: $selected, showID: false)
+                            }
+                            Divider()
+                        }
+                    }
+                }
+            }
+            if !report.protectedLocations.isEmpty {
+                DisclosureGroup("受保护或归属未核实 · \(report.protectedLocations.count) 项") {
+                    ForEach(report.protectedLocations, id: \.self) { path in
+                        HStack {
+                            Image(systemName: "lock.fill")
+                            Text(Units.compact(path)).lineLimit(1).truncationMode(.middle).help(path.path)
+                            Spacer()
+                            RevealItem(url: path)
+                        }
+                    }
+                }.font(.callout).foregroundStyle(Color.subtle).padding(.top, 6)
+            }
+        }
+    }
+
+    @ViewBuilder private func actions(_ report: AppRemoval.Report) -> some View {
+        let hasAgent = chosen.contains { AppRemoval.category(of: $0) == .agent }
+        if running {
+            Label("应用或后台组件正在运行。请保存工作并退出，再重新检查。", systemImage: "pause.circle")
+                .foregroundStyle(Color.coral).font(.callout).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if mainApp != nil {
+                    Button("退出应用…") { quitRequested = true }.buttonStyle(SoftButtonStyle())
+                }
+                Button("管理登录项") { SMAppService.openSystemSettingsLoginItems() }.buttonStyle(.link)
+                Spacer()
+                Button("重新检查") { refresh = UUID() }.buttonStyle(SoftButtonStyle())
+            }
+        } else {
+            HStack {
+                Text("已选 \(chosen.count) 项 · " + Units.bytes(chosen.total)).fontWeight(.medium)
+                Spacer()
+                if let size = app.size { Text("含应用 " + Units.bytes(size + chosen.total)).foregroundStyle(Color.subtle) }
+            }.font(.callout).monospacedDigit()
+            Text(hasAgent ? "启动配置仅随应用移走。已加载的服务可能需注销后才失效。重启轻风后请在访达中放回启动项。" :
+                 "卸载会将应用和勾选项移入废纸篓。重置只移走勾选项。请先核对文档和账号信息。")
+                .foregroundStyle(Color.subtle).font(.callout).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("重置所选…") { submit(report, uninstall: false) }
+                    .buttonStyle(SoftButtonStyle()).disabled(chosen.isEmpty || hasAgent)
+                Spacer()
+                Button(chosen.isEmpty ? "仅卸载应用…" : "深度卸载…", role: .destructive) { submit(report, uninstall: true) }
+                    .buttonStyle(.bordered).controlSize(.large).tint(.red)
+            }.disabled(inventory.updates.installing != nil)
+        }
+    }
+
+    private func submit(_ report: AppRemoval.Report, uninstall: Bool) {
         running = app.isRunning
-        guard !running, !app.isProtected else { return }
+        guard !running, !app.isProtected, report.app.identity == FileIdentity(url: app.location)
+        else { refresh = UUID(); return }
         var items = chosen
         if uninstall {
             let info = app.size == nil ? "应用本体 · 大小未知" : "应用本体 · " + app.version
-            items.insert(Candidate(url: app.location, kind: .application, bytes: app.size ?? 0,
-                                   detail: info, ownerBundleID: app.identifier), at: 0)
+            let candidate = Candidate(url: app.location, kind: .application, bytes: app.size ?? 0,
+                                      detail: info, ownerBundleID: app.identifier)
+            guard candidate.identity == report.app.identity else { refresh = UUID(); return }
+            items.insert(candidate, at: 0)
         }
         if !items.isEmpty { review(items) }
     }

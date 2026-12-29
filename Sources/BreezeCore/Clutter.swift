@@ -17,7 +17,7 @@ private struct LocalFile {
     private func matches(_ current: stat) -> Bool {
         current.st_mode & S_IFMT == S_IFREG
             && current.st_dev == info.st_dev && current.st_ino == info.st_ino
-            && current.st_flags & UInt32(SF_DATALESS) == 0 && current.st_nlink == 1
+            && current.st_flags & UInt32(SF_DATALESS | UF_DATAVAULT) == 0 && current.st_nlink == 1
             && current.st_size == bytes && current.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec
             && current.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec
             && current.st_ctimespec.tv_sec == info.st_ctimespec.tv_sec
@@ -193,6 +193,7 @@ private final class ClutterSession {
     private var inaccessible = 0
     private var unreadableImages = 0
     private var skippedCloud = 0
+    private var protectedLocations = 0
 
     init(kinds: Set<Kind>, largeBytes: Int64, oldDays: Int, excluding: [URL],
          progress: @escaping @Sendable (String) -> Void) {
@@ -224,6 +225,7 @@ private final class ClutterSession {
             guard !Task.isCancelled else { return ScanReport() }
             var info = stat()
             guard lstat(root.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                  info.st_flags & UInt32(SF_DATALESS | UF_DATAVAULT) == 0,
                   (try? root.resourceValues(forKeys: [.isPackageKey]).isPackage) != true else {
                 report.warnings.append("未扫描「\(root.lastPathComponent)」，请检查位置和读取权限")
                 continue
@@ -232,7 +234,7 @@ private final class ClutterSession {
             guard !isExcluded(canonical.path), !scanned.contains(where: { Self.contains($0, canonical.path) }) else { continue }
             scanned.append(canonical.path)
             progress("正在整理「\(root.lastPathComponent)」")
-            enumerate(canonical)
+            enumerate(canonical, device: info.st_dev)
         }
 
         if kinds.contains(.duplicate) { findDuplicates() }
@@ -245,6 +247,7 @@ private final class ClutterSession {
         }
         if inaccessible > 0 { report.warnings.append("有 \(inaccessible) 个位置无法读取或扫描时发生变化") }
         if unreadableImages > 0 { report.warnings.append("跳过 \(unreadableImages) 张无法解析或超过 128 MiB 的图片") }
+        if protectedLocations > 0 { report.warnings.append("已保护 \(protectedLocations) 个开发目录或重要文件，没有加入清理或内容比对") }
         if skippedCloud > 0 { report.warnings.append("已跳过 \(skippedCloud) 个云端文件，可在云盘中查看") }
         return Task.isCancelled ? ScanReport() : report
     }
@@ -265,7 +268,7 @@ private final class ClutterSession {
         excluded.contains { Self.contains($0, path) }
     }
 
-    private func enumerate(_ root: URL) {
+    private func enumerate(_ root: URL, device: dev_t) {
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .isPackageKey, .isDirectoryKey]
         guard let enumerator = FileManager.default.enumerator(
             at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants],
@@ -274,22 +277,40 @@ private final class ClutterSession {
         let cloudOnly = kinds.contains(.cloud) && kinds.isSubset(of: [.cloud, .space])
         let localKinds: Set<Kind> = [.download, .large, .old, .duplicate, .similar]
         let needsFiles = !kinds.isDisjoint(with: localKinds)
+        // Always account for project bytes on the space map. Never compare or
+        // suggest removing the files inside, even if the root is a subfolder.
+        let showUsage = kinds.contains(.space) || kinds.contains(.cloud)
+        var protectedLevel: Int?
+        if needsFiles && (DeveloperProtection.isProtectedPath(root) || DeveloperProtection.hasProjectAncestor(root)) {
+            protectedLocations += 1
+            guard showUsage else { return }
+            protectedLevel = 0
+        }
         let prefix = root.path == "/" ? "/" : root.path + "/"
         for case let url as URL in enumerator {
             if Task.isCancelled { return }
             autoreleasepool {
                 let path = url.path
+                let depth = enumerator.level
+                if let level = protectedLevel, depth <= level { protectedLevel = nil }
                 var info = stat()
                 guard lstat(path, &info) == 0 else { inaccessible += 1; return }
                 let type = info.st_mode & S_IFMT
-                if isExcluded(path) || type == S_IFLNK {
+                if isExcluded(path) || type == S_IFLNK || info.st_dev != device {
                     if type == S_IFDIR { enumerator.skipDescendants() }
                     return
                 }
                 let values = try? url.resourceValues(forKeys: keys)
-                let dataless = info.st_flags & UInt32(SF_DATALESS) != 0
+                let dataless = info.st_flags & UInt32(SF_DATALESS | UF_DATAVAULT) != 0
                 if type == S_IFDIR {
-                    if values?.isPackage == true || dataless { enumerator.skipDescendants() }
+                    if values?.isPackage == true || dataless { enumerator.skipDescendants(); return }
+                    if needsFiles && protectedLevel == nil &&
+                        (DeveloperProtection.protectedName(url.lastPathComponent.lowercased())
+                         || DeveloperProtection.isProjectDirectory(url)) {
+                        protectedLocations += 1
+                        if showUsage { protectedLevel = depth }
+                        else { enumerator.skipDescendants() }
+                    }
                     return
                 }
                 guard type == S_IFREG else { return }
@@ -315,6 +336,8 @@ private final class ClutterSession {
                     return
                 }
                 guard needsFiles, info.st_nlink == 1, !["part", "crdownload", "download"].contains(url.pathExtension.lowercased()) else { return }
+                guard protectedLevel == nil else { return }
+                guard !DeveloperProtection.isProtectedPath(url) else { protectedLocations += 1; return }
                 if kinds.contains(.duplicate) || kinds.contains(.download)
                     || (kinds.contains(.similar) && file.isPhoto) || kindForSingle(file) != nil {
                     files.append(file)

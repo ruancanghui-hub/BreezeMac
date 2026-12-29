@@ -34,6 +34,7 @@ struct MainWindow: View {
             if history.count > 40 { history.removeFirst() }
             next.removeAll()
         }
+        .sheet(item: $store.confirmRelease) { request in CacheReleaseSheet(request: request, store: store) }
         .sheet(item: $store.reviewPlan) { plan in MoveReview(plan: plan, store: store) }
         .sheet(isPresented: $store.browserSheet) { BrowserCareView().tint(.breeze) }
         .sheet(isPresented: $store.mailSheet) { MailCareView().tint(.breeze) }
@@ -85,7 +86,8 @@ struct MainWindow: View {
             Spacer(minLength: 8)
             if store.moving {
                 ProgressView().controlSize(.small)
-                Text("正在核对并移动…").font(.callout)
+                Text(store.moveStatus).font(.callout).monospacedDigit()
+                Button("停止") { store.stopMoving() }.buttonStyle(SoftButtonStyle())
             } else if let operation = store.active, operation.page != store.page {
                 Button("返回扫描进度") { store.page = operation.page }.buttonStyle(SoftButtonStyle())
             }
@@ -109,6 +111,7 @@ struct MainWindow: View {
         switch store.page {
         case .home: Dashboard(store: store, monitor: store.monitor, inspector: store.inspector, inventory: store.inventory)
         case .cleanup: CleaningPage(store: store)
+        case .developer: DeveloperPage(store: store, model: store.developer)
         case .performance: PerformanceView(store: store, monitor: store.monitor)
         case .network: NetworkPage(model: store.network, vpn: store.network.vpn, speed: store.speed) { store.browserSheet = true }
         case .protection: ProtectionView(store: store)
@@ -194,12 +197,12 @@ private struct Sidebar: View {
             HStack(spacing: 9) {
                 BrandIcon().frame(width: 32, height: 32)
                 Text("BreezeMac").font(.system(size: 19, weight: .bold, design: .rounded))
-            }.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 20)
+            }.padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 13)
             row(.home)
-            section("管理", pages: [.cleanup, .protection, .performance, .network, .apps, .files])
+            section("管理", pages: [.cleanup, .developer, .protection, .performance, .network, .apps, .files])
             section("更多", pages: [.map, .tools, .history])
             Spacer(minLength: 14)
-            DriveStatus(monitor: store.monitor) { store.page = .map }
+            DriveStatus(monitor: store.monitor) { store.openDiskLens() }
         }
         .padding(.horizontal, 12).padding(.bottom, 18)
         .frame(width: 209).frame(maxHeight: .infinity)
@@ -225,7 +228,7 @@ private struct Sidebar: View {
                 .foregroundStyle(Color.subtle).padding(.leading, 12).padding(.bottom, 5)
                 .accessibilityAddTraits(.isHeader)
             ForEach(pages) { page in row(page) }
-        }.padding(.top, 15)
+        }.padding(.top, 12)
     }
 
     private func row(_ page: Page) -> some View {
@@ -238,7 +241,7 @@ private struct Sidebar: View {
                 Spacer()
                 if store.active?.page == page { ProgressView().controlSize(.small) }
             }.foregroundStyle(selected ? Color.breeze : Color.ink)
-                .padding(.horizontal, 12).frame(height: 35)
+                .padding(.horizontal, 12).frame(height: 33)
                 .background {
                     if selected {
                         Capsule().fill(Color.breeze.opacity(0.13)).matchedGeometryEffect(id: "selected", in: focus)

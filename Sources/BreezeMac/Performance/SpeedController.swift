@@ -28,6 +28,10 @@ final class SpeedController: ObservableObject {
     let session = ReliefSession()
     private let monitor: SystemMonitor
     private var job: Task<Void, Never>?
+    private var idle = IdleAppSelection()
+    private var observedSince = ProcessInfo.processInfo.systemUptime
+    private var observers = Set<AnyCancellable>()
+    private var confirmedPicks = [AppUsage]()
     private static let workApps: Set<String> = [
         "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.google.android.studio",
         "com.todesktop.230313mzl4w4u92", "com.googlecode.iterm2", "com.mitchellh.ghostty",
@@ -37,9 +41,84 @@ final class SpeedController: ObservableObject {
 
     init(monitor: SystemMonitor) {
         self.monitor = monitor
-        session.extraProtection = { identifier in
-            identifier == "com.google.Chrome" && BrowserCareView.hasStashedTabs
+        observeFocus()
+        session.extraProtection = { [weak self] identifier in
+            if identifier == "com.google.Chrome" && BrowserCareView.hasStashedTabs { return true }
+            guard let self else { return true }
+            // ReliefSession repeats this check after file and build inspection,
+            // including when the user switches apps during the confirmation sheet.
+            guard let item = self.confirmedPicks.first(where: { $0.app.bundleIdentifier == identifier })
+            else { return false }
+            guard let row = self.rows.first(where: { $0.id == item.id && $0.item.launch == item.launch })
+            else { return true }
+            return !self.permitsPick(row)
         }
+    }
+
+    private func observeFocus() {
+        let center = NSWorkspace.shared.notificationCenter
+        let focus = [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification,
+                     NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification]
+        Publishers.MergeMany(focus.map { center.publisher(for: $0) })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                self.idle.forget(app.processIdentifier)
+                if note.name == NSWorkspace.didDeactivateApplicationNotification || note.name == NSWorkspace.didLaunchApplicationNotification {
+                    self.observeBackground(app)
+                }
+            }.store(in: &observers)
+        center.publisher(for: NSWorkspace.didWakeNotification)
+            .merge(with: center.publisher(for: NSWorkspace.sessionDidBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.resetObservations() }
+            .store(in: &observers)
+        resetObservations()
+    }
+
+    private func resetObservations() {
+        idle = IdleAppSelection()
+        observedSince = ProcessInfo.processInfo.systemUptime
+        NSWorkspace.shared.runningApplications.forEach(observeBackground)
+    }
+
+    private func observeBackground(_ app: NSRunningApplication) {
+        guard app.activationPolicy == .regular, !app.isTerminated, !app.isActive else { return }
+        idle.background(app.processIdentifier, bundle: app.bundleIdentifier, launch: app.launchDate,
+                        uptime: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private var memoryPressure: Bool {
+        current?.report.signals.contains(where: { $0 == .memory || $0 == .swap }) == true
+    }
+
+    private func permitsPick(_ row: Row) -> Bool {
+        guard let current, let id = row.item.app.bundleIdentifier, !pins.contains(id), !Self.workApps.contains(id),
+              NSRunningApplication.runningApplications(withBundleIdentifier: id) == [row.item.app] else { return false }
+        return idle.permits(row.id, bundle: id, launch: row.item.launch, load: row.load,
+                            uptime: ProcessInfo.processInfo.systemUptime,
+                            sampleAge: Date().timeIntervalSince(current.date), pressure: memoryPressure)
+    }
+
+    func smartSelection() -> (ids: Set<pid_t>, note: String) {
+        guard !busy, !session.busy, let current,
+              (0..<90).contains(Date().timeIntervalSince(current.date)) else {
+            return ([], "请先重新检测，智能选取只使用 90 秒内的数据。")
+        }
+        guard current.report.used != nil, current.report.pressure != nil || current.report.traffic != nil else {
+            return ([], "内存读数不完整，已跳过智能选取。")
+        }
+        guard ProcessInfo.processInfo.systemUptime - observedSince >= 300 else {
+            return ([], "需要连续观察 5 分钟。请保持轻风运行，稍后重新检测。")
+        }
+        let picks = rows.filter { $0.load.large && reason($0.item) == nil && permitsPick($0) }
+            .sorted { ($0.item.bytes ?? 0) > ($1.item.bytes ?? 0) }.prefix(3)
+        guard !picks.isEmpty else {
+            return ([], "没有符合条件的闲置应用。可在上方整理浏览器标签。")
+        }
+        let bytes = picks.reduce(Int64(0)) { $0 + ($1.item.bytes ?? 0) }
+        let advice = memoryPressure ? "请先核对后台任务。" : "暂未发现内存瓶颈，可以保持运行。"
+        return (Set(picks.map(\.id)), "选中 \(picks.count) 个应用，采样时共占用 \(memorySize(bytes))。\(advice)")
     }
 
     var protected: Set<String> { protectWork ? pins.union(Self.workApps) : pins }
@@ -47,7 +126,7 @@ final class SpeedController: ObservableObject {
 
     func reason(_ item: AppUsage) -> String? {
         if let id = item.app.bundleIdentifier {
-            if session.extraProtection(id) { return "标签暂存中" }
+            if session.extraProtection(id) { return id == "com.google.Chrome" ? "标签暂存中" : "已保护" }
             if pins.contains(id) { return "已保护" }
             if protectWork && Self.workApps.contains(id) { return "开发保护" }
         }
@@ -83,16 +162,18 @@ final class SpeedController: ObservableObject {
         }
     }
 
-    func relieve(_ items: [AppUsage]) {
+    func relieve(_ items: [AppUsage], suggested: Set<pid_t> = []) {
         guard !busy, !session.busy, !items.isEmpty, let current else { return }
-        guard Date().timeIntervalSince(current.date) < 180 else {
+        guard (0..<180).contains(Date().timeIntervalSince(current.date)) else {
             notice = "数据已超过 3 分钟，请重新检测后再选择。"
             return
         }
         phase = .quitting
         notice = nil
         job = Task {
+            confirmedPicks = items.filter { suggested.contains($0.id) }
             await session.run(items, protected: protected)
+            confirmedPicks = []
             if Task.isCancelled { finish("操作已停止。已发出的退出请求仍可能生效。"); return }
             phase = .rechecking
             step = 0

@@ -3,7 +3,7 @@ import BreezeCore
 
 enum Page: String, CaseIterable, Identifiable {
     case home = "智能体检", cleanup = "系统清理", protection = "安全防护", performance = "性能优化", apps = "应用管理", files = "文件整理"
-    case map = "空间透视", tools = "工具箱", history = "清理记录", network = "网络调优"
+    case map = "空间透视", tools = "工具箱", history = "清理记录", network = "网络调优", developer = "开发者清理"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -12,6 +12,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .protection: "checkmark.shield"
         case .performance: "gauge.with.dots.needle.67percent"
         case .network: "wifi"
+        case .developer: "hammer"
         case .apps: "square.grid.2x2"
         case .files: "folder"
         case .map: "chart.pie"
@@ -25,6 +26,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .cleanup, .map, .files, .network: .ocean
         case .protection, .tools: .iris
         case .history: .subtle
+        case .developer: .mintLeaf
         case .apps: .coral
         }
     }
@@ -69,9 +71,9 @@ extension Kind {
         case .large: "按大小查找占用大户"
         case .old: "按最后修改日期筛选"
         case .cloud: "查看云盘目录的文件大小"
-        case .space: "逐层查看文件夹占用"
+        case .space: "磁盘分布、系统数据来源与大文件"
         case .download: "安装包、压缩包、视频等"
-        case .application: "卸载、重置与更新"
+        case .application: "深度卸载、关联文件与后台组件"
         case .leftover: "查找卸载后的缓存"
         case .privacy: "管理浏览器和最近记录"
         case .threat: "检查签名和启动项目"
@@ -117,11 +119,12 @@ extension Kind {
 }
 
 enum Operation: Equatable {
-    case smart, cleanup(Bool), file(Kind), map
+    case smart, care, cleanup(Bool), targeted, file(Kind), map, developer, buildCache
     var page: Page {
         switch self {
-        case .smart: .home
-        case .cleanup: .cleanup
+        case .smart, .care: .home
+        case .developer, .buildCache: .developer
+        case .cleanup, .targeted: .cleanup
         case .file: .files
         case .map: .map
         }
@@ -137,6 +140,9 @@ struct MovePlan: Identifiable {
     let id = UUID()
     let items: [Candidate]
     let restoring: [TrashRecord]
+    var developer: [DeveloperMove] = []
+    var workspace: URL? = nil
+    var targetedScan: UUID? = nil
 }
 
 struct Feedback: Identifiable {

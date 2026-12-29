@@ -13,7 +13,7 @@ struct MoveReview: View {
             HStack(spacing: 14) {
                 SymbolTile(symbol: restore ? "arrow.uturn.backward" : "trash", color: restore ? .breeze : .coral, side: 46)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(restore ? "放回原位置？" : "移入废纸篓？").font(.system(size: 19, weight: .semibold))
+                    Text(reviewTitle).font(.system(size: 19, weight: .semibold))
                     Text("共 \(count) 项 · \(Units.bytes(size))").foregroundStyle(Color.subtle).monospacedDigit()
                 }
             }
@@ -48,8 +48,22 @@ struct MoveReview: View {
         }.padding(26).frame(width: 590).foregroundStyle(Color.ink)
     }
 
+    private var reviewTitle: String {
+        if restore { return "放回原位置？" }
+        if let app = plan.items.first(where: { $0.kind == .application }) {
+            return "卸载「" + app.url.deletingPathExtension().lastPathComponent + "」？"
+        }
+        return plan.targetedScan == nil ? "移入废纸篓？" : "将所选缓存移入废纸篓？"
+    }
+
     private var description: String {
         if restore { return "只会放回仍在废纸篓且未变化的项目。原目录需要存在，遇到同名文件会跳过。" }
+        if plan.targetedScan != nil {
+            return "只处理清单中仍符合条件的缓存。下次使用时可能需要重新渲染或下载。可在「清理记录」按批次放回，清倒废纸篓后才会释放空间。"
+        }
+        if !plan.developer.isEmpty {
+            return "只移动所选 Flutter 调试缓存组。确认项目已暂停，下一次调试可能需要重新构建。复核失败会跳过该项目。请先保留废纸篓中的文件，验证后再自行处理。"
+        }
         var detail = "移动后可在「清理记录」尝试恢复。清倒废纸篓后才会释放空间，届时无法恢复。"
         if plan.items.contains(where: { [.application, .leftover].contains($0.kind) }) {
             detail = "关联文件可能含偏好设置或本地数据，请先备份并退出应用。\n" + detail
@@ -86,8 +100,11 @@ struct HistoryPage: View {
 
     var body: some View {
         let entries = store.records.filter { query.isEmpty || $0.original.path.localizedCaseInsensitiveContains(query) }
-        let chosen = entries.filter { !$0.restored && picked.contains($0.id) }
+        let chosen = entries.filter { $0.canRestore && picked.contains($0.id) }
         VStack(alignment: .leading, spacing: 18) {
+            if store.unresolvedMoves > 0 {
+                Text("有 \(store.unresolvedMoves) 条中断的移动记录暂时无法核实。请在访达中核对废纸篓和原目录。").foregroundStyle(Color.coral)
+            }
             if store.records.isEmpty {
                 VStack(spacing: 12) {
                     ZStack {
@@ -112,6 +129,30 @@ struct HistoryPage: View {
                     HStack {
                         FileSearchField(placeholder: "筛选文件名或路径", text: $query).frame(width: 228)
                         Spacer()
+                        if entries.contains(where: { $0.canRestore && ($0.batchID != nil || $0.careID != nil || $0.targetedID != nil || $0.uninstallID != nil) }) {
+                            Menu("按批次选择") {
+                                if let batch = entries.first(where: { $0.canRestore && $0.uninstallID != nil })?.uninstallID {
+                                    Button("最近的应用卸载") {
+                                        picked = Set(entries.filter { $0.canRestore && $0.uninstallID == batch }.map(\.id))
+                                    }
+                                }
+                                if let batch = entries.first(where: { $0.canRestore && $0.targetedID != nil })?.targetedID {
+                                    Button("最近的定向清理") {
+                                        picked = Set(entries.filter { $0.canRestore && $0.targetedID == batch }.map(\.id))
+                                    }
+                                }
+                                if let batch = entries.first(where: { $0.canRestore && $0.careID != nil })?.careID {
+                                    Button("最近的省心清理") {
+                                        picked = Set(entries.filter { $0.canRestore && $0.careID == batch }.map(\.id))
+                                    }
+                                }
+                                if let batch = entries.first(where: { $0.canRestore && $0.batchID != nil })?.batchID {
+                                    Button("最近的开发批次") {
+                                        picked = Set(entries.filter { $0.canRestore && $0.batchID == batch }.map(\.id))
+                                    }
+                                }
+                            }.fixedSize().disabled(store.busy)
+                        }
                         Button("放回选中项（\(chosen.count)）") { store.restore(chosen) }
                             .buttonStyle(AccentButtonStyle()).disabled(chosen.isEmpty || store.busy)
                     }.padding(.horizontal, 16).padding(.vertical, 12)
@@ -148,12 +189,27 @@ struct HistoryPage: View {
     private func recordRow(_ record: TrashRecord) -> some View {
         HStack(spacing: 12) {
             Toggle(record.original.lastPathComponent, isOn: Binding(get: {
-                !record.restored && picked.contains(record.id)
+                record.canRestore && picked.contains(record.id)
             }, set: { selected in
                 if selected { picked.insert(record.id) } else { picked.remove(record.id) }
-            })).labelsHidden().toggleStyle(.checkbox).disabled(record.restored)
+            })).labelsHidden().toggleStyle(.checkbox).disabled(!record.canRestore)
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.original.lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Text(record.original.lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    if let batch = record.uninstallID {
+                        Text("卸载 · " + String(batch.uuidString.prefix(6)))
+                            .font(.caption).foregroundStyle(Color.coral).fixedSize()
+                    } else if let batch = record.targetedID {
+                        Text("定向 · " + String(batch.uuidString.prefix(6)))
+                            .font(.caption).foregroundStyle(Color.iris).fixedSize()
+                    } else if let batch = record.careID {
+                        Text("省心 · " + String(batch.uuidString.prefix(6)))
+                            .font(.caption).foregroundStyle(Color.ocean).fixedSize()
+                    } else if let batch = record.batchID {
+                        Text("开发 · " + String(batch.uuidString.prefix(6)))
+                            .font(.caption).foregroundStyle(Color.mintLeaf).fixedSize()
+                    }
+                }
                 Text(Units.compact(record.original)).lineLimit(1).truncationMode(.middle)
                     .font(.callout).foregroundStyle(Color.subtle)
             }.help(record.original.path)
@@ -163,11 +219,13 @@ struct HistoryPage: View {
                 Text(record.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(Color.subtle)
             }.fixedSize()
             if record.restored { Text("已放回").foregroundStyle(Color.subtle).frame(width: 62) }
+            else if record.releasedAt != nil { Text("已删除").foregroundStyle(Color.subtle).frame(width: 62) }
+            else if record.partialRemoval == true { Text("部分删除").foregroundStyle(Color.coral).frame(width: 62) }
             else {
                 Button("放回") { store.restore([record]) }
                     .buttonStyle(SoftButtonStyle()).disabled(store.busy).frame(width: 62)
             }
         }.padding(.horizontal, 16).frame(height: 64)
-            .background(!record.restored && picked.contains(record.id) ? Color.breeze.opacity(0.07) : Color.clear)
+            .background(record.canRestore && picked.contains(record.id) ? Color.breeze.opacity(0.07) : Color.clear)
     }
 }

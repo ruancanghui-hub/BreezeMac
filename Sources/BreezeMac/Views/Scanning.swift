@@ -6,8 +6,14 @@ struct CleaningPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            Picker("清理方式", selection: $store.showTargeted) {
+                Text("常规清理").tag(false)
+                Text("创作与开发缓存").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 286).disabled(store.busy)
             if store.active?.page == .cleanup {
                 ScanProgress(store: store)
+            } else if store.showTargeted {
+                TargetedCachePage(store: store)
             } else if let report = store.cleaning {
                 ScanScopeBar(symbol: "checkmark.circle.fill", color: .breeze,
                              title: store.fullScan ? "深度扫描完成" : "快速扫描完成") {
@@ -26,6 +32,8 @@ struct CleaningPage: View {
                         ScanScopeBar(symbol: "bubbles.and.sparkles.fill", color: .breeze, title: "查找可清理的文件") {
                             Text("扫描只读取文件信息。移入废纸篓前，你可以逐项核对。")
                         } actions: {
+                            Button("一键省心清理") { store.start(.care) }.buttonStyle(SoftButtonStyle())
+                                .help("仅将可重建旧缓存移入废纸篓，不逐项询问")
                             Button("快速扫描") { store.cleanFilter = nil; store.start(.cleanup(false)) }
                                 .buttonStyle(AccentButtonStyle())
                         }
