@@ -17,7 +17,7 @@ swift --version
 
 ## 从干净目录构建
 
-使用随附的 2.3.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
+使用随附的 2.4.0 源码压缩包时，进入解压后的工程根目录，从第三行构建命令开始。以下前两行会获取 GitHub 默认分支，具体版本以该分支的 Info.plist 为准。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -36,6 +36,8 @@ open dist/BreezeMac.app
 | `./script/build_and_run.sh --debug` | 生成并打开 `.build/BreezeMac-Debug.app` |
 | `./script/build_and_run.sh --verify` | 打开发布版后检查进程，需可用的桌面会话 |
 | `./script/preview.sh` | 将独立渲染的界面保存到 `.build/preview/` |
+| `./script/preview.sh --performance` | 原生界面检查，验证采样、取消、复测及启动项页面，输出到 `.build/preview/` |
+| `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --performance-audit` | 只读列出高占用应用、后台进程、相关启动标识及配置摘要。输出含名称，分享前需脱敏 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --diagnose` | 只读采样三段整机负载，不访问应用列表或发送 Apple 事件 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --link-traffic` | 只读采样约 2.4 秒，输出本机网卡平均接收和发送速率（Mbps）及新增错误数。不发起外网请求。计数不可用或不稳定时返回 2 |
 | `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --vpn-check` | 只读查询运行中的 Clash Verge，输出模式、TUN 开关和可比较手动组数量。不会输出节点名、变更节点或发起外网检测。不可用时返回 2 |
@@ -85,7 +87,7 @@ swift test --disable-sandbox
 | [QuickVerificationTests](../Tests/BreezeCoreTests/QuickVerificationTests.swift) | 线路授权范围、下载前后验证、热点限制与失败恢复 |
 | [LoadedQualityTests](../Tests/BreezeCoreTests/LoadedQualityTests.swift) | 满载结果解析、单位换算、本地测试子进程超时与取消 |
 
-2.3.0 的 229 项测试在本地通过。构建清理覆盖识别、进程检查、目录校验与删除、批次选择和取消。用 `./script/preview.sh --build-cache` 运行隔离的界面流程。用 `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --build-cache-audit "$HOME/Documents/work"` 检查本机工作区，只输出分类统计，不执行删除。
+2.4.0 的 254 项测试在本地通过。构建清理覆盖识别、进程检查、目录校验与删除、批次选择和取消。用 `./script/preview.sh --build-cache` 运行隔离的界面流程。用 `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --build-cache-audit "$HOME/Documents/work"` 检查本机工作区，只输出分类统计，不执行删除。
 
 独立界面检查覆盖十一个主页面、结果列表、空间图表和深色小窗口。预览可能展示本机应用名称、路径与设备统计，请勿直接将预览目录上传到公开仓库。
 
@@ -111,7 +113,10 @@ DiskLens 使用批量元数据遍历，按卷内文件编号去重，限制下�
 
 ## 性能功能的验证范围
 
-- SpeedProbe 记录四个时间点。整机 CPU 采用三段平均，内存为最后一次读取，交换总量只累计相邻计数的增量。三段中至少两段整机 CPU ≥ 80% 才提示繁忙。交换总量达到 64 MiB 且至少两段各达到 8 MiB 才提示频繁交换。这些是本项目的提示规则。
+- SpeedProbe 记录四个时间点。仅在主动测量时用 `userInitiatedAllowingIdleSystemSleep` 减少后台窗口的定时器延迟，所有退出路径均结束该活动。按连续时钟计算耗时，超出 5.8 至 9.0 秒的采样整轮丢弃。整机 CPU 采用三段平均，内存为最后一次读取，交换总量只累计相邻计数的增量。三段中至少两段整机 CPU ≥ 80% 才提示繁忙。交换总量达到 64 MiB 且至少两段各达到 8 MiB 才提示频繁交换。这些是本项目的提示规则。
+- MacReview 仅在主动检测和 `--performance-audit` 时扩展这四次采样。BackgroundProbe 排除当前用户普通应用和轻风自己的可读进程树。四次计数都有效且进程身份一致，平均 CPU ≥ 1% 单核或物理足迹 ≥ 128 MiB 才纳入排序，最多展示 8 个。三段中至少两段 ≥ 10% 单核标识为活跃。以上为应用展示阈值。
+- StartupProfile 读取用户和共享的 LaunchAgents 及共享 LaunchDaemons，解析 KeepAlive、RunAtLoad 和 StartInterval。StartupActivity 仅将当前会话 `launchctl list` 返回的有效 PID 和唯一的用户代理标识匹配，使用命令前后两次稳定的父子 PID 与进程启动时刻追溯来源。未匹配不代表禁用。核对失败时保留独立的进程采样结果。
+- DockEffects 仅在确认后通过 CFPreferences 逐键写入当前用户的程序坞偏好。备份在应用域内，写入前复核预览和原值，逐项读回。系统不提供跨偏好域的原子操作，遇到失败会停止并提示复核。测试使用内存替身，不修改真实程序坞。运行 `swift test --filter 'BackgroundLoadTests|StartupProfileTests|PerformancePlanTests|DockEffectsTests'` 验证。
 - LoadHistory 复用约 3 秒一次的系统采样。连续三次 CPU 超过 80%，或连续两段换页各至少 8 MiB 且合计达到 64 MiB，或观察到系统压力、热状态异常时，记录主要信号。不持续扫描应用列表，不写磁盘。
 - 预览脚本会运行只读检测、取消并再次采样，不会主动退出应用、访问浏览器或改动系统配置。隔离运行时可能无法枚举桌面应用、取得压力值或接收焦点通知。
 - 在正常桌面会话做交互验证时，使用无工作文稿的测试应用，先核对最近使用保护，再等待 15 秒检查选择、退出、实际退出状态和重开。Chrome 测试用独立的普通窗口和无敏感信息的网页。分别验证当前页保护、暂存、重开、关闭原窗口和拒绝自动化权限。

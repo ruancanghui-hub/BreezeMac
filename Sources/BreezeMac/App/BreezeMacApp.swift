@@ -130,6 +130,13 @@ enum BreezeEntry {
             }
             dispatchMain()
         }
+        if CommandLine.arguments.dropFirst().first == "--performance-audit" {
+            Task {
+                do { try await MacReview.audit(); exit(0) }
+                catch { fputs("采样中断，请重试。\n", stderr); exit(1) }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.dropFirst().first == "--diagnose" {
             let done = DispatchSemaphore(value: 0)
             Task.detached(priority: .utility) {

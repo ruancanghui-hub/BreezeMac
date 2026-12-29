@@ -14,6 +14,7 @@ struct SpeedPanel: View {
     @State private var pendingSuggestions = Set<pid_t>()
     @State private var confirming = false
     @State private var showAll = false
+    @State private var showEffects = false
 
     private var visible: [SpeedController.Row] {
         speed.rows.filter { showAll || $0.load.noteworthy }
@@ -42,9 +43,13 @@ struct SpeedPanel: View {
                 }
             }.panelStyle(padding: 0)
             if !session.messages.isEmpty || session.reopenableCount > 0 { history }
-            if speed.current != nil && !speed.busy { applications }
+            if let result = speed.current, !speed.busy {
+                OptimizationPanel(result: result, previous: speed.previous, rows: speed.rows, store: store)
+                applications
+            }
             if speed.current == nil && !speed.busy { shortcuts }
         }
+        .sheet(isPresented: $showEffects) { EffectsSheet().tint(.breeze) }
         .onChange(of: speed.phase) { _, _ in clearSelection() }
         .alert("确认请求退出 \(pending.count) 个应用？", isPresented: $confirming) {
             Button("取消", role: .cancel) { pending = [] }
@@ -78,8 +83,14 @@ struct SpeedPanel: View {
                     Button(measuring ? "停止检测" : "停止后续操作") { speed.cancel() }
                         .buttonStyle(SoftButtonStyle()).fixedSize()
                 } else {
-                    Button(speed.current == nil ? "开始检测" : "重新检测") { speed.start() }
-                        .buttonStyle(AccentButtonStyle()).fixedSize()
+                    if speed.current != nil {
+                        Button("重新检测") { speed.start() }.buttonStyle(.link).fixedSize()
+                            .help("开始新一轮采样，不与上次对比")
+                    }
+                    Button(speed.current == nil ? "开始检测" : "调整后复测") {
+                        speed.start(comparing: speed.current != nil)
+                    }.buttonStyle(AccentButtonStyle()).fixedSize()
+                        .help("只读检测。复测时保留上一轮数据以便对比")
                 }
             }
             if measuring {
@@ -117,10 +128,11 @@ struct SpeedPanel: View {
     }
 
     private var subtitle: String {
+        if measuring && speed.step == 3 { return "正在核对启动服务和后台进程。" }
         if measuring { return "正在采集第 \(min(3, speed.step + 1)) / 3 段数据，每段约 2 秒。请保持平时的工作负载。" }
         if speed.phase == .quitting { return "请留意保存提示。停止操作无法撤回已经发出的请求。" }
         if speed.phase == .reopening { return "只重新启动已确认退出且安装位置未变的应用。" }
-        return speed.current?.report.suggestion ?? "用约 6 秒检查 CPU、内存交换和应用占用，检测期间不会关闭应用。"
+        return speed.current?.report.suggestion ?? "约 6 秒，检查整机负载、应用、后台服务与启动配置。检测不会退出应用或改动设置。"
     }
 
     private func metrics(_ result: SpeedController.Result) -> some View {
@@ -129,14 +141,18 @@ struct SpeedPanel: View {
         return VStack(alignment: .leading, spacing: 9) {
             Divider()
             HStack(spacing: 18) {
-                metric("整机 CPU 均值", old?.cpu.map(Units.percent), report.cpu.map(Units.percent))
+                metric("整机 CPU 均值", old?.cpu.map { MacReview.cpu($0) }, MacReview.cpu(report.cpu))
                 metric("估算内存占用", old?.used.map(memorySize), report.used.map(memorySize))
                 metric("换入与换出总量", old?.traffic.map { Units.bytes($0.bytes) }, report.traffic.map { Units.bytes($0.bytes) })
                 metric("内存压力", old?.pressure?.rawValue, report.pressure?.rawValue)
             }
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(result.date, style: .time).fixedSize()
-                Text(old == nil ? "·  采样约 6 秒，— 表示读数不可用" : "·  操作前 → 复测值，后台任务也会影响结果")
+                if let previous = speed.previous {
+                    Text("·  上次 " + previous.date.formatted(date: .omitted, time: .standard) + " → 本次，后台任务也会影响结果")
+                } else {
+                    Text("·  采样约 6 秒，— 表示读数不可用")
+                }
                 Spacer(minLength: 5)
                 if report.signals.count > 1 {
                     Text(report.signals.dropFirst().map(\.rawValue).joined(separator: " · "))
@@ -144,6 +160,13 @@ struct SpeedPanel: View {
                 }
             }.font(.system(size: 12)).foregroundStyle(Color.subtle)
                 .fixedSize(horizontal: false, vertical: true)
+            if let prior = speed.previous?.review {
+                let free = (prior.diskFree.map(Units.bytes) ?? "—") + " → " + (result.review.diskFree.map(Units.bytes) ?? "—")
+                let running = (prior.activity.map { String($0.running) } ?? "—") + " → " +
+                    (result.review.activity.map { String($0.running) } ?? "—")
+                Text("磁盘可用 " + free + "  ·  启动配置中匹配到的运行服务 " + running)
+                    .font(.callout).foregroundStyle(Color.subtle).monospacedDigit()
+            }
         }
     }
 
@@ -280,6 +303,10 @@ struct SpeedPanel: View {
                 Divider().padding(.leading, 67)
                 action("减少开机负担", "检查登录项与后台启动配置", "power", .ocean) {
                     store.performanceSection = .startup
+                }
+                Divider().padding(.leading, 67)
+                action("界面动效", "精简或恢复程序坞动效，检查辅助功能", "macwindow", .mintLeaf) {
+                    showEffects = true
                 }
             }.panelStyle(padding: 0)
         }

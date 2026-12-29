@@ -9,6 +9,7 @@ struct SpeedProbe: Sendable {
     let cpuSamples: [Double?]
     let intervals: [SpeedDiagnosis.Traffic?]
     let apps: [pid_t: AppLoad]
+    let background: [BackgroundLoad]?
 
     func diagnosis(fallback: MemoryPressure? = nil) -> SpeedDiagnosis {
         SpeedDiagnosis(cpuSamples: cpuSamples, used: last.hasVM ? last.used : nil,
@@ -17,20 +18,30 @@ struct SpeedProbe: Sendable {
                        diskFree: last.disk.available, diskTotal: last.disk.total, intervals: intervals)
     }
 
-    /// Runs outside MainActor. The command-line path intentionally passes no PIDs.
-    static func collect(_ pids: [pid_t] = [],
-                        progress: @Sendable (Int) async -> Void = { _ in }) async throws -> Self {
-        let started = ProcessInfo.processInfo.systemUptime
+    /// The default system-only diagnosis never enumerates background processes.
+    static func collect(_ pids: [pid_t] = [], includeBackground: Bool = false,
+                        progress: @Sendable (Int) -> Void = { _ in }) async throws -> Self {
+        // Users often switch back to the slow app during the measurement.
+        // Keep this short, explicit operation out of App Nap without preventing sleep.
+        let system = ProcessInfo.processInfo
+        let activity = system.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                            reason: "采样 Mac 性能与后台负载")
+        defer { system.endActivity(activity) }
+        let started = ContinuousClock.now
         var previous = SystemSample.read()
-        var snapshot = UsageSnapshot.collect(pids)
+        let roots = includeBackground ? pids + [getpid()] : pids
+        var background = includeBackground ? BackgroundProbe() : nil
+        var snapshot = UsageSnapshot.collect(roots)
+        background?.record(excluding: snapshot, roots: roots)
         let original = snapshot.measurements.mapValues(\.born)
         var readings = [pid_t: [Double?]]()
         var intervals = [SpeedDiagnosis.Traffic?]()
         var cpuSamples = [Double?]()
         for stage in 1...3 {
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(40))
             let next = SystemSample.read(stage == 3 ? nil : previous.disk)
-            let now = UsageSnapshot.collect(pids)
+            let now = UsageSnapshot.collect(roots)
+            background?.record(excluding: now, roots: roots)
             try Task.checkCancellation()
             intervals.append(next.swapCounters?.delta(from: previous.swapCounters))
             cpuSamples.append(next.counters?.load(after: previous.counters))
@@ -39,18 +50,19 @@ struct SpeedProbe: Sendable {
             }
             previous = next
             snapshot = now
-            await progress(stage)
+            progress(stage)
         }
         var apps: [pid_t: AppLoad] = [:]
         for pid in pids {
             guard let start = original[pid], snapshot.measurements[pid]?.born == start else { continue }
             apps[pid] = AppLoad(cpuSamples: readings[pid] ?? [], memory: snapshot.resources(pid, after: nil).bytes)
         }
-        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        let duration = started.duration(to: .now).components
+        let elapsed = Double(duration.seconds) + Double(duration.attoseconds) / 1e18
         // Discard a run interrupted by sleep, debugger suspension or a long scheduling delay.
         guard (5.8...9.0).contains(elapsed) else { throw ProbeError.interrupted }
         return Self(date: Date(), seconds: elapsed, last: previous, cpuSamples: cpuSamples,
-                    intervals: intervals, apps: apps)
+                    intervals: intervals, apps: apps, background: background?.result())
     }
 
     enum ProbeError: Error { case interrupted }

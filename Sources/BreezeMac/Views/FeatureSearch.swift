@@ -40,7 +40,7 @@ struct FeatureSearch: View {
             case .kind(let k): k.info
             case .targeted: "定向清理媒体与开发工具缓存"
             case .buildCache: "Flutter build、Xcode 和 Dart 缓存"
-            case .speed: "检测 CPU 和内存"
+            case .speed: "检测 CPU、内存、后台进程与启动配置"
             case .browser: "重复页和 Chrome 标签暂存"
             case .mail: "Apple 邮件"
             case .startup: "管理开机启动项"
@@ -72,6 +72,9 @@ struct FeatureSearch: View {
         items += Page.allCases.map { .page($0) }
         items += (Kind.cleaning + Kind.files + [.privacy]).map { .kind($0) }
         return items.filter {
+            if $0 == .speed {
+                return term.isEmpty || ($0.name + $0.subtitle + " 卡顿 电脑慢 变快 加速 优化 系统精简 后台开销 程序坞 动效 低电量").localizedCaseInsensitiveContains(term)
+            }
             if case .kind = $0, store.busy { return false }
             if ($0 == .buildCache || $0 == .targeted) && store.busy { return false }
             if $0 == .targeted { return (term.isEmpty || ($0.name + $0.subtitle + " 旧版本 残留 渲染 剪辑 设计 Adobe Camera Raw Homebrew Gradle 媒体缓存").localizedCaseInsensitiveContains(term)) }

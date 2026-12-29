@@ -157,7 +157,7 @@ private struct PerformanceSummary: View {
 }
 
 func memorySize(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
+    bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
 }
 
 private struct LiveMetric: View {

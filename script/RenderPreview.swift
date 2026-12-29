@@ -86,6 +86,80 @@ private final class PreviewWindow: NSWindow {
                 print("Rendered", name, view.bounds.size)
             }
             window.appearance = NSAppearance(named: .aqua)
+            func panel<V: View>(_ root: V, name: String, size: NSSize) async throws {
+                let hosted = NSHostingView(rootView: root.tint(.breeze))
+                hosted.sizingOptions = []
+                let panel = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+                                     backing: .buffered, defer: false)
+                panel.appearance = NSAppearance(named: .aqua)
+                panel.contentView = hosted
+                hosted.frame = NSRect(origin: .zero, size: size)
+                try await Task.sleep(for: .milliseconds(270))
+                hosted.layoutSubtreeIfNeeded()
+                guard let rep = hosted.bitmapImageRepForCachingDisplay(in: hosted.bounds) else { exit(4) }
+                hosted.cacheDisplay(in: hosted.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name + ".png"))
+                print("Rendered", name, hosted.bounds.size)
+            }
+            func testSpeed(extended: Bool = false) async throws {
+                // Exercise the read-only route and cancellation, never quit a real app.
+                store.diagnose()
+                try await capture("measuring")
+                store.speed.cancel()
+                for _ in 0..<100 where store.speed.busy { try await Task.sleep(for: .milliseconds(20)) }
+                precondition(!store.speed.busy && store.speed.current == nil)
+                store.diagnose()
+                for _ in 0..<110 where store.speed.busy { try await Task.sleep(for: .milliseconds(100)) }
+                precondition(!store.speed.busy && store.speed.current != nil)
+                precondition(store.speed.session.reopenable.isEmpty && store.speed.session.messages.isEmpty)
+                if extended { window.setContentSize(.init(width: 1120, height: 1170)) }
+                try await capture("speed")
+                if extended {
+                    guard let first = store.speed.current else { exit(50) }
+                    store.speed.start(comparing: true)
+                    precondition(store.speed.phase == .rechecking)
+                    store.speed.cancel()
+                    for _ in 0..<100 where store.speed.busy { try await Task.sleep(for: .milliseconds(20)) }
+                    precondition(!store.speed.busy && store.speed.current?.date == first.date)
+                    store.speed.start(comparing: true)
+                    // Only stall this offscreen test window. Awaiting the UI
+                    // between samples here would push the run beyond 9 seconds.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        Thread.sleep(forTimeInterval: 4.6)
+                    }
+                    for _ in 0..<120 where store.speed.busy { try await Task.sleep(for: .milliseconds(100)) }
+                    guard let second = store.speed.current, second.date > first.date else { exit(51) }
+                    precondition(store.speed.previous?.date == first.date && !store.speed.busy)
+                    precondition(store.speed.session.reopenable.isEmpty && store.speed.session.messages.isEmpty)
+                    window.appearance = NSAppearance(named: .darkAqua)
+                    window.setContentSize(.init(width: 1000, height: 936))
+                    try await capture("performance-compare")
+                    window.appearance = NSAppearance(named: .aqua)
+                    try await panel(BackgroundDetails(review: second.review, previous: first.review),
+                                    name: "performance-background", size: .init(width: 668, height: 520))
+                    try await panel(EffectsSheet().background(Color.panel), name: "performance-effects", size: .init(width: 480, height: 430))
+                    let high = SpeedDiagnosis(cpuSamples: [94, 87, 70], used: 14 << 30, pressure: .warning,
+                                              hot: false, diskFree: 4 << 30, diskTotal: 500 << 30, intervals: [])
+                    let demo = MacReview(startup: second.review.startup, activity: nil, background: nil,
+                                         lowPower: true, reducedMotion: true, diskFree: 4 << 30)
+                    let sample = SpeedController.Result(date: Date(), report: high, review: demo)
+                    try await panel(OptimizationPanel(result: sample, previous: nil, rows: [], store: store),
+                                    name: "performance-pressure-fixture", size: .init(width: 660, height: 558))
+                } else {
+                    store.performanceSection = .apps
+                    try await capture("usage")
+                }
+                store.performanceSection = .startup
+                try await capture("startup")
+            }
+            if CommandLine.arguments.contains("--performance") {
+                store.page = .performance
+                window.setContentSize(.init(width: 1120, height: 940))
+                try await capture("performance-start")
+                try await testSpeed(extended: true)
+                print("Performance workflow passed")
+                exit(0)
+            }
             if CommandLine.arguments.contains("--storage") {
                 try await testStorage(store, sandbox: sandbox, window: window, capture: capture)
                 exit(0)
@@ -223,21 +297,7 @@ private final class PreviewWindow: NSWindow {
                     store.inspector.tab = 0
                 }
             }
-            // Exercise the read-only route and cancellation, never quit a real app.
-            store.diagnose()
-            try await capture("measuring")
-            store.speed.cancel()
-            for _ in 0..<100 where store.speed.busy { try await Task.sleep(for: .milliseconds(20)) }
-            precondition(!store.speed.busy && store.speed.current == nil)
-            store.diagnose()
-            for _ in 0..<110 where store.speed.busy { try await Task.sleep(for: .milliseconds(100)) }
-            precondition(!store.speed.busy && store.speed.current != nil)
-            precondition(store.speed.session.reopenable.isEmpty && store.speed.session.messages.isEmpty)
-            try await capture("speed")
-            store.performanceSection = .apps
-            try await capture("usage")
-            store.performanceSection = .startup
-            try await capture("startup")
+            try await testSpeed()
             // Synthesize private test data only in this run's temporary directory.
             let box = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let cache = box.appendingPathComponent("Library/Caches/org.example.sample")
@@ -284,21 +344,6 @@ private final class PreviewWindow: NSWindow {
             for page in [Page.cleanup, .developer, .protection, .network, .apps, .files, .map, .tools, .history] {
                 store.page = page
                 try await capture("dark-" + page.id)
-            }
-            func panel<V: View>(_ root: V, name: String, size: NSSize) async throws {
-                let hosted = NSHostingView(rootView: root.tint(.breeze))
-                hosted.sizingOptions = []
-                let panel = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
-                                     backing: .buffered, defer: false)
-                panel.appearance = NSAppearance(named: .aqua)
-                panel.contentView = hosted
-                hosted.frame = NSRect(origin: .zero, size: size)
-                try await Task.sleep(for: .milliseconds(270))
-                hosted.layoutSubtreeIfNeeded()
-                guard let rep = hosted.bitmapImageRepForCachingDisplay(in: hosted.bounds) else { exit(4) }
-                hosted.cacheDisplay(in: hosted.bounds, to: rep)
-                try rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent(name + ".png"))
-                print("Rendered", name, hosted.bounds.size)
             }
             let fake = try await PreviewRoutes().inventory()
             let review = QuickReview(id: UUID(), goal: .browsing, apps: [], inventory: fake)

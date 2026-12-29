@@ -4,7 +4,7 @@
 
 BreezeMac 是一款中文原生 macOS 清理与性能诊断工具。首页能一键清理可重建的旧缓存、查看内存压力与网卡状态。个人文件、开发项目和卸载残留仍需单独选择并复核。
 
-**2.3.0 · macOS 14 及以上 · SwiftUI / SwiftPM**
+**2.4.0 · macOS 14 及以上 · SwiftUI / SwiftPM**
 
 [使用指南](docs/USER_GUIDE.md) · [构建、测试与排障](docs/DEVELOPMENT.md) · [反馈问题](https://github.com/ruancanghui-hub/BreezeMac/issues)
 
@@ -70,15 +70,15 @@ BreezeMac 是一款中文原生 macOS 清理与性能诊断工具。首页能一
 
 ## 电脑正在卡顿？
 
-点击首页「智能提速」，或在 BreezeMac 内按 **⇧⌘B**。约 6 秒后可查看整机 CPU 均值、最近的内存交换活动、温度提示及高占用应用。即使卡顿已经过去，还可以展开「近 10 分钟」回看运行期间的高负载记录。
+点击首页「智能提速」，或在 BreezeMac 内按 **⇧⌘B**。约 6 秒后，「本机优化建议」会按温度、内存压力、持续 CPU 占用和磁盘空间列出优先检查项。展开「后台明细」可核对普通应用之外的活跃进程和关联的启动服务。卡顿已经过去时，可以展开「近 10 分钟」回看运行期间的高负载记录。
 
-只勾选确认闲置的应用，保存工作后点「退出并复测」。可比较两次采样，也可以重新打开已确认退出的应用。若想保留 Chrome，使用「浏览器标签整理 → 暂存标签」，退出 BreezeMac 前记得重开需要的网页。
+只勾选确认闲置的应用，保存工作后点「退出并复测」。也可以在「登录与后台」检查常驻配置，回到智能提速点「调整后复测」。想简化程序坞动画时，点「调整动效…」核对更改，之后可在同一位置恢复。详见[智能提速指南](docs/USER_GUIDE.md#智能提速)。若想保留 Chrome，使用「浏览器标签整理 → 暂存标签」，退出 BreezeMac 前记得重开需要的网页。
 
 ## 快速开始
 
 请在 Mac 上安装完整 Xcode，首次打开并完成组件安装。项目没有第三方 Swift 包依赖。当前已验证的构建环境为 Apple 芯片、Xcode 26.6 和 Swift 6.3.3。
 
-使用 2.3.0 源码包时，解压后在包含 Package.swift 的目录运行 `./script/build_and_run.sh`。如需获取 GitHub 默认分支的版本，可在「终端」中运行以下命令。
+使用 2.4.0 源码包时，解压后在包含 Package.swift 的目录运行 `./script/build_and_run.sh`。如需获取 GitHub 默认分支的版本，可在「终端」中运行以下命令。
 
 ```bash
 git clone https://github.com/ruancanghui-hub/BreezeMac.git
@@ -130,4 +130,4 @@ cd BreezeMac
 ./dist/BreezeMac.app/Contents/MacOS/BreezeMac --targeted-audit
 ```
 
-第一条命令只检测整机负载，不读取应用列表。第二条只输出快速清理的分类、数量、估算占用及扫描提示，不列出个人文件名。第三条统计网卡收发速率和新增错误，不联网测速。最后两条分别统计磁盘来源和定向缓存。上述命令均不会执行退出、删除、卸载或系统维护。更多操作请看[使用指南](docs/USER_GUIDE.md)，参与开发请看[开发文档](docs/DEVELOPMENT.md)。
+第一条命令只检测整机负载，不读取应用列表。第二条只输出快速清理的分类、数量、估算占用及扫描提示，不列出个人文件名。第三条统计网卡收发速率和新增错误，不联网测速。最后两条分别统计磁盘来源和定向缓存。要额外查看应用和后台进程名称、匹配的启动标识与设置状态，可运行 `./dist/BreezeMac.app/Contents/MacOS/BreezeMac --performance-audit`，分享输出前请检查隐私。上述命令均不会执行退出、删除、卸载或系统维护。更多操作请看[使用指南](docs/USER_GUIDE.md)，参与开发请看[开发文档](docs/DEVELOPMENT.md)。

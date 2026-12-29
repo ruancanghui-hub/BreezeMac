@@ -95,40 +95,6 @@ struct UsageSnapshot: Sendable {
     }
 }
 
-struct BackgroundEntry: Identifiable, Sendable {
-    let id: URL
-    let label: String
-    let scope: String
-
-    static func inspect() -> (items: [BackgroundEntry], unreadable: Int) {
-        let fm = FileManager.default
-        let roots = [
-            (fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents"), "当前用户"),
-            (URL(fileURLWithPath: "/Library/LaunchAgents"), "所有用户"),
-            (URL(fileURLWithPath: "/Library/LaunchDaemons"), "系统服务")
-        ]
-        var items = [BackgroundEntry]()
-        var unreadable = 0
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
-        for (root, scope) in roots {
-            guard fm.fileExists(atPath: root.path) else { continue }
-            guard (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-                  let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
-            else { unreadable += 1; continue }
-            for file in files where file.pathExtension == "plist" {
-                guard let attrs = try? file.resourceValues(forKeys: keys), attrs.isRegularFile == true,
-                      attrs.isSymbolicLink == false, let size = attrs.fileSize, size <= 1_048_576,
-                      let data = try? Data(contentsOf: file),
-                      let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                      let label = dictionary["Label"] as? String, !label.isEmpty
-                else { unreadable += 1; continue }
-                items.append(BackgroundEntry(id: file, label: String(label.prefix(250)), scope: scope))
-            }
-        }
-        return (items.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }, unreadable)
-    }
-}
-
 enum Maintenance: String, Identifiable, CaseIterable, Sendable {
     case snapshots = "Time Machine 本地快照"
     case dns = "刷新 DNS 缓存"

@@ -7,6 +7,11 @@ final class SpeedController: ObservableObject {
     struct Result {
         let date: Date
         let report: SpeedDiagnosis
+        let review: MacReview
+        var plan: PerformancePlan {
+            PerformancePlan(report: report, background: review.background, lowPower: review.lowPower,
+                            hasDisk: review.diskFree != nil)
+        }
     }
 
     struct Row: Identifiable {
@@ -28,6 +33,7 @@ final class SpeedController: ObservableObject {
     let session = ReliefSession()
     private let monitor: SystemMonitor
     private var job: Task<Void, Never>?
+    private var measurementID: UUID?
     private var idle = IdleAppSelection()
     private var observedSince = ProcessInfo.processInfo.systemUptime
     private var observers = Set<AnyCancellable>()
@@ -43,6 +49,7 @@ final class SpeedController: ObservableObject {
         self.monitor = monitor
         observeFocus()
         session.extraProtection = { [weak self] identifier in
+            if PerformancePlan.protectsConnection(identifier) { return true }
             if identifier == "com.google.Chrome" && BrowserCareView.hasStashedTabs { return true }
             guard let self else { return true }
             // ReliefSession repeats this check after file and build inspection,
@@ -126,6 +133,7 @@ final class SpeedController: ObservableObject {
 
     func reason(_ item: AppUsage) -> String? {
         if let id = item.app.bundleIdentifier {
+            if PerformancePlan.protectsConnection(id) { return "连接保护" }
             if session.extraProtection(id) { return id == "com.google.Chrome" ? "标签暂存中" : "已保护" }
             if pins.contains(id) { return "已保护" }
             if protectWork && Self.workApps.contains(id) { return "开发保护" }
@@ -145,12 +153,13 @@ final class SpeedController: ObservableObject {
         UserDefaults.standard.set(flag, forKey: "protectWork")
     }
 
-    func start() {
+    func start(comparing: Bool = false) {
         guard !busy, !session.busy else { return }
-        phase = .measuring
+        let before = comparing ? current : nil
+        phase = before == nil ? .measuring : .rechecking
         step = 0
         notice = nil
-        job = Task { await self.measure() }
+        job = Task { await self.measure(comparing: before) }
     }
 
     func relieveSingle(_ item: AppUsage) {
@@ -202,13 +211,27 @@ final class SpeedController: ObservableObject {
         job = nil
     }
 
-    private func measure(comparing before: Result? = nil) async {
-        let apps = NSWorkspace.shared.runningApplications.filter {
+    static func runningApplications() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier > 1 && $0.processIdentifier != getpid()
         }
+    }
+
+    private func measure(comparing before: Result?) async {
+        let run = UUID()
+        measurementID = run
+        defer { measurementID = nil }
+        let apps = Self.runningApplications()
         let pids = apps.map(\.processIdentifier)
         do {
-            let probe = try await SpeedProbe.collect(pids) { [weak self] stage in await self?.progress(stage) }
+            let (probe, review) = try await MacReview.collect(pids: pids) { [weak self] stage in
+                // Window rendering can stall for seconds on a busy Mac. It
+                // must never stretch the sample window or update a later run.
+                Task { @MainActor [weak self] in
+                    guard let self, self.measurementID == run, self.step < stage else { return }
+                    self.step = stage
+                }
+            }
             try Task.checkCancellation()
             let report = probe.diagnosis(fallback: monitor.pressure)
             var list: [Row] = []
@@ -226,12 +249,10 @@ final class SpeedController: ObservableObject {
                 return (a.item.bytes ?? 0) > (b.item.bytes ?? 0)
             }
             previous = before
-            current = Result(date: probe.date, report: report)
+            current = Result(date: probe.date, report: report, review: review)
             finish()
         } catch {
             finish(Task.isCancelled ? "已停止采样，保留上次检测结果。" : "采样时间异常，请重新检测。")
         }
     }
-
-    private func progress(_ stage: Int) { step = stage }
 }

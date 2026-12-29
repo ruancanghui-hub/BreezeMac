@@ -136,7 +136,7 @@ struct Dashboard: View {
                                 .help("检查缓存、应用安全与负载，只扫描不移动 (⌘R)")
                         }.padding(.top, 20)
                         HStack(spacing: 14) {
-                            Button("智能提速") { store.diagnose() }.help("检查高占用应用 (⇧⌘B)")
+                            Button("智能提速") { store.diagnose() }.help("检查应用、后台开销与启动配置 (⇧⌘B)")
                             Button("网络加速") {
                                 store.page = .network
                                 store.network.quickRequested = true
